@@ -86,3 +86,7 @@
       `MobileFrontendActivity` 的 `DebugApi.start`、`AppModel` 的 `DebugState.attach`、
       `scripts/oc-debug.sh` 以及 `docs/development.md` 的调试 API 段落。
     - 这类接口是临时脚手架，不是产品功能；不要为了调试把用户内容接口带进 release。
+14. **只向自己的 fork 发版，不向上游提 PR 或推送。** 所有提交、tag 和 Release 只推
+   `origin`（`xiehuihui/androc`）；禁止向 `upstream`（`a2heng/androc`）推送分支/tag、
+   创建 PR 或发起任何写操作（此前误开的 PR 已关闭）。正式 Release 在 fork 上用
+   签名 secrets 构建，签名密钥在本机 `C:\Users\xie\androc-signing\`，只备份、不入库。

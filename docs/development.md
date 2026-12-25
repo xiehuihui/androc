@@ -204,6 +204,9 @@ scripts/vm-test.sh oc                 # 内置运行时在 x86_64 上跑不起�
 5. 打 tag 并推送：`git tag -a vX.Y.Z -m "Androc X.Y.Z"`（或轻量 tag）→ `git push origin vX.Y.Z`，
    触发 `.github/workflows/release.yml` 构建签名 APK（版本号由 tag 推导，并跑 16 KB 静态检查与
    apksigner 校验）并创建 GitHub Release。`workflow_dispatch` 只构建签名 APK，不创建 Release。
+   **只推送到 `origin`（`xiehuihui/androc`），不向上游 `a2heng/androc` 提 PR、推分支或 tag；
+   fork 的 Actions secrets 已配置 `ANDROC_KEYSTORE_BASE64` / `ANDROC_KEY_ALIAS` /
+   `ANDROC_KEYSTORE_PASS` / `ANDROC_KEY_PASS`，签名密钥备份在本机 `C:\Users\xie\androc-signing\`。**
 
 `opencode.version` 由 `.github/workflows/bump-opencode.yml` 每天检查上游稳定版，只改
 `opencode.version` 并通过 PR 提交；需要仓库开启 **Settings → Actions → General → Workflow
