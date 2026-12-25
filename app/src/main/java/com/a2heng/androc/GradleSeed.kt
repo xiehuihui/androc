@@ -22,8 +22,9 @@ internal object GradleSeed {
     fun ready(ctx: Context): Boolean = File(gradleHome(ctx), MARKER).isFile
 
     @JvmStatic
+    @JvmOverloads
     @Throws(IOException::class)
-    fun installFromArchive(ctx: Context, archive: File) {
+    fun installFromArchive(ctx: Context, archive: File, onProgress: ((Long, Long) -> Unit)? = null) {
         val userHome = LocalRuntime.homeDir(ctx)
         val gradleHome = gradleHome(ctx)
         val marker = File(gradleHome, MARKER)
@@ -36,7 +37,7 @@ internal object GradleSeed {
             // 旧版误把归档解到 ~/.gradle 里面，先清掉嵌套目录。
             RuntimeAssets.deleteTree(File(gradleHome, ".gradle"))
             Log.i(TAG, "extracting gradle-deps.tar.zst -> $userHome")
-            RuntimeAssets.extractArchive(archive, userHome)
+            RuntimeAssets.extractArchive(archive, userHome, onProgress = onProgress)
             marker.createNewFile()
             Log.i(TAG, "gradle seed ready")
         }

@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# 重新生成 OC 运行时的扩展工具层：app/src/oc/assets/runtime/oc-tools.tar.zst
+# 重新生成 packs-2 的 OC 工具层：
+#   app/src/oc/assets/runtime/oc-tools.tar.zst（核心工具，zstd -19）
+#   app/src/oc/assets/runtime/oc-extra.tar.zst（可选扩展工具，zstd -19）
 #
 # 做法（全部在 PC 上）：
 #   1. 解出 OC 的 alpine rootfs 作为基线；
 #   2. 用 alpine 的 apk.static 把扩展包装进一份副本；
 #   3. 按文件内容比较基线/副本，只打包新增和变化；
-#   4. 追加 /opt/androc/env.sh，压成 zstd。
+#   4. 按 apk 数据库把 shellcheck/yq/git-lfs/htop/tmux/lsof/perl 拆到 oc-extra，
+#      核心层去掉 LTO 编译器、ctest/cpack 和文档，再压成 zstd -19。
 #
-# 产物在 App 首次启动时由 RuntimeAssets.ensureTools() 叠到 rootfs 上，
-# 因此不需要改 runtime 包，也不需要联网安装。
+# 产物在 App 安装时叠到 rootfs 上：oc-tools 必装，oc-extra 按需安装。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -23,10 +25,11 @@ ARCH="${ARCH:-aarch64}"
 PACKAGES="${OC_TOOLS_PACKAGES:-build-base cmake ninja pkgconf jq yq ripgrep fd zip rsync file htop tmux lsof openssl fzf bat shellcheck git-lfs}"
 WORK="$ROOT/build/oc-tools"
 BASE_TAR="$ROOT/app/src/oc/assets/runtime/rootfs.tar.zst"
-OUT="$ROOT/app/src/oc/assets/runtime/oc-tools.tar.zst"
+OUT_CORE="$ROOT/app/src/oc/assets/runtime/oc-tools.tar.zst"
+OUT_EXTRA="$ROOT/app/src/oc/assets/runtime/oc-extra.tar.zst"
 
 [ -f "$BASE_TAR" ] || { echo "missing $BASE_TAR" >&2; exit 2; }
-mkdir -p "$(dirname "$OUT")"
+mkdir -p "$(dirname "$OUT_CORE")"
 rm -rf "$WORK"
 mkdir -p "$WORK"
 
@@ -63,10 +66,10 @@ umask 022
 EOS
 chmod 644 "$WORK/new/rootfs/opt/androc/env.sh"
 
-python3 - "$WORK/base/rootfs" "$WORK/new/rootfs" "$WORK/files.txt" <<'PY'
+python3 - "$WORK/base/rootfs" "$WORK/new/rootfs" "$WORK" <<'PY'
 import os, stat, sys
-base, inst, out_path = sys.argv[1:4]
-out = []
+base, inst, work = sys.argv[1:4]
+changed = []
 for root, dirs, files in os.walk(inst):
     for name in files + dirs:
         p = os.path.join(root, name)
@@ -79,40 +82,98 @@ for root, dirs, files in os.walk(inst):
         try:
             b = os.lstat(q)
         except OSError:
-            out.append(rel)
+            changed.append(rel)
             continue
         if stat.S_ISLNK(a.st_mode) or stat.S_ISLNK(b.st_mode):
             if not (stat.S_ISLNK(a.st_mode) and stat.S_ISLNK(b.st_mode)
                     and os.readlink(p) == os.readlink(q)):
-                out.append(rel)
+                changed.append(rel)
         elif stat.S_ISDIR(a.st_mode):
             if not stat.S_ISDIR(b.st_mode) or (a.st_mode & 0o7777) != (b.st_mode & 0o7777):
-                out.append(rel)
+                changed.append(rel)
         else:
             if a.st_size != b.st_size:
-                out.append(rel)
+                changed.append(rel)
                 continue
             with open(p, 'rb') as f1, open(q, 'rb') as f2:
                 while True:
                     c1 = f1.read(1 << 20)
                     c2 = f2.read(1 << 20)
                     if c1 != c2:
-                        out.append(rel)
+                        changed.append(rel)
                         break
                     if not c1:
                         break
-with open(out_path, 'w') as f:
-    f.write('\n'.join(out) + '\n')
-print(f"changed files: {len(out)}")
+
+EXTRA_PKGS = {"shellcheck", "yq-go", "git-lfs", "htop", "tmux", "lsof",
+              "perl", "perl-error", "perl-git", "git-perl"}
+db_path = os.path.join(inst, "lib/apk/db/installed")
+pkg_files = {}
+cur = None
+curdir = ""
+with open(db_path, encoding="utf-8", errors="replace") as f:
+    for line in f.read().splitlines():
+        if line.startswith("P:"):
+            cur = line[2:].strip()
+            pkg_files[cur] = []
+        elif line.startswith("F:") and cur:
+            curdir = line[2:].strip()
+        elif line.startswith("R:") and cur:
+            pkg_files[cur].append((curdir + "/" + line[2:].strip()).lstrip("./"))
+        elif not line.strip() and cur:
+            cur = None
+extra_paths = set()
+for p in EXTRA_PKGS:
+    extra_paths.update(pkg_files.get(p, []))
+
+base_drop_prefix = (
+    "usr/share/cmake/Help/",
+    "usr/share/doc/",
+    "usr/share/man/",
+    "usr/share/info/",
+    "lib/apk/db/",
+)
+base_drop_exact = {
+    "usr/libexec/gcc/aarch64-alpine-linux-musl/15.2.0/lto1",
+    "usr/libexec/gcc/aarch64-alpine-linux-musl/15.2.0/lto-wrapper",
+    "usr/bin/lto-dump",
+    "usr/bin/ctest",
+    "usr/bin/cpack",
+}
+core, extra = [], []
+for rel in changed:
+    p = os.path.join(inst, rel)
+    is_dir = os.path.isdir(p) and not os.path.islink(p)
+    if rel in extra_paths:
+        if not is_dir:
+            extra.append(rel)
+        continue
+    if rel in base_drop_exact or any(
+            rel == x.rstrip("/") or rel.startswith(x) for x in base_drop_prefix):
+        continue
+    core.append(rel)
+for name, items in (("files-core.txt", core), ("files-extra.txt", extra)):
+    with open(os.path.join(work, name), "w") as f:
+        f.write("\n".join(items) + "\n")
+print(f"changed files: {len(changed)}; core: {len(core)}; extra: {len(extra)}; "
+      f"extra package files: {len(extra_paths)}")
+if not core or not extra:
+    raise SystemExit("empty core or extra list")
 PY
 
-echo "[5/5] pack"
+echo "[5/5] pack (zstd -19)"
 # --no-recursion：列表里已包含目录，避免 tar 递归重复打包（会把 gcc cc1 变成 0 字节硬链接）。
-tar --zstd --no-recursion -cf "$OUT" -C "$WORK/new/rootfs" -T "$WORK/files.txt"
-ls -lh "$OUT"
+tar --no-recursion -cf - -C "$WORK/new/rootfs" -T "$WORK/files-core.txt" |
+  zstd -19 -T0 -q -o "$OUT_CORE"
+tar --no-recursion -cf - -C "$WORK/new/rootfs" -T "$WORK/files-extra.txt" |
+  zstd -19 -T0 -q -o "$OUT_EXTRA"
+ls -lh "$OUT_CORE" "$OUT_EXTRA"
 CC1="$WORK/new/rootfs/usr/libexec/gcc/aarch64-alpine-linux-musl/15.2.0/cc1"
 if [ -f "$CC1" ]; then
-  SZ=$(tar --zstd -tvf "$OUT" | awk '$NF=="usr/libexec/gcc/aarch64-alpine-linux-musl/15.2.0/cc1"{print $3}' | head -1)
+  SZ=$(tar --zstd -tvf "$OUT_CORE" | awk '$NF=="usr/libexec/gcc/aarch64-alpine-linux-musl/15.2.0/cc1"{print $3}' | head -1)
   [ "${SZ:-0}" -gt 1000 ] || { echo "cc1 entry looks truncated" >&2; exit 2; }
 fi
-echo "done: $OUT"
+tar --zstd -tf "$OUT_EXTRA" | grep -x 'usr/bin/shellcheck' >/dev/null ||
+  { echo "oc-extra missing shellcheck" >&2; exit 2; }
+echo "done: $OUT_CORE"
+echo "done: $OUT_EXTRA"

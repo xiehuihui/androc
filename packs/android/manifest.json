@@ -1,6 +1,6 @@
 {
   "pack": "android",
-  "version": "3-0",
+  "version": "4-0",
   "arch": "arm64-v8a",
   "packages": [
     "alpine-baselayout",

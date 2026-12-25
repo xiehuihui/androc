@@ -18,11 +18,9 @@ internal object MuslRootfs {
 
     @JvmStatic
     fun dir(ctx: Context): File? {
-        // 1) full flavor 内置的 Android 工具链 rootfs（JDK/SDK/Gradle）
-        AndroidAssets.rootfs(ctx)?.let { return it }
-        // 2) 已安装的 Android 包（兼容旧安装）
-        packRootfs(ctx, "android")?.let { return it }
-        // 3) OC 运行时：files/runtime/<ver>/rootfs
+        // 1) 兼容旧格式的整包 Android rootfs（packs-1）
+        AndroidAssets.legacyRootfs(ctx)?.let { return it }
+        // 2) OC 运行时：files/runtime/<ver>/rootfs
         val runtime = File(ctx.filesDir, "runtime")
         val versions = runtime.listFiles { f: File -> f.isDirectory }
         if (versions != null) {
@@ -92,6 +90,7 @@ internal object MuslRootfs {
         if (hosts.isFile) bind(cmd, hosts.absolutePath, "/etc/hosts")
         val resolv = File(etc, "resolv.conf")
         if (resolv.isFile) bind(cmd, resolv.absolutePath, "/etc/resolv.conf")
+        AndroidAssets.appendOverlayBinds(ctx, rootfs, cmd)
         cmd.add("-w")
         cmd.add(cwd ?: homePath)
         cmd.addAll(args)

@@ -190,7 +190,7 @@ UI 按 `methods[].type` 渲染：`key` 输入 API Key 提交；`oauth` 打开授
 | 配对链接解析与令牌兑换 | `ui/src/main/java/com/a2heng/androc/ui/data/Pairing.kt` |
 | URL 规范化、HTTP/SSE/WebSocket 客户端 | `ui/src/main/java/com/a2heng/androc/ui/data/OcClient.kt` |
 | 登录页、三类标签页、已保存连接 | `ui/src/main/java/com/a2heng/androc/ui/ui/ConnectScreen.kt` |
-| 二维码扫描（CameraX + ZXing） | `ui/src/main/java/com/a2heng/androc/ui/ui/QrScanDialog.kt` |
+| 二维码扫描（CameraX + ZXing；登录页扫码配对、API Key 输入框右侧扫码录入） | `ui/src/main/java/com/a2heng/androc/ui/ui/QrScanDialog.kt` |
 | 模型解析、Provider 连接、Go 额度 | `ui/src/main/java/com/a2heng/androc/ui/data/AppModel.kt`、`OcClient.kt`、`ProviderConnectDialog.kt`、`GoUsageCard.kt` |
 | 本机组件启动与凭据注入 | `ui/src/main/java/com/a2heng/androc/ui/data/LocalRuntimeLauncher.kt`、`app/src/main/java/com/a2heng/androc/MobileFrontendActivity.kt` |
 | 本机启动、密码 | `app/src/main/java/com/a2heng/androc/LocalRuntime.kt`、`LocalServerService.kt` |

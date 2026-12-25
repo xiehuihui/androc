@@ -14,7 +14,6 @@ object AutomationBridge {
     @Volatile
     var model: AppModel? = null
 
-    @Synchronized
     fun state(): String {
         val m = model ?: return JSONObject().put("ui", false).toString()
         val launcher = LocalRuntimeHost.launcher
@@ -40,6 +39,14 @@ object AutomationBridge {
                     })
                 }
             })
+            put("localStart", m.localStart?.let { s ->
+                JSONObject().apply {
+                    put("stage", s.stage)
+                    put("progress", s.progress)
+                    put("done", s.done)
+                    put("logs", JSONArray(s.logs.takeLast(20)))
+                }
+            } ?: JSONObject.NULL)
         }.toString()
     }
 
@@ -55,27 +62,20 @@ object AutomationBridge {
         val m = model ?: return error("ui not ready")
         val launcher = LocalRuntimeHost.launcher ?: return error("local launcher missing")
         if (!launcher.installed) return error("local component not installed")
-        var result = error("pending")
-        val lock = Object()
-        launcher.start(
-            { url, password ->
-                m.connect(url, password, remember = true)
-                synchronized(lock) {
-                    result = JSONObject().put("ok", true).put("url", url).toString()
-                    lock.notifyAll()
-                }
-            },
-            { message ->
-                synchronized(lock) {
-                    result = error(message)
-                    lock.notifyAll()
-                }
-            },
-        )
-        synchronized(lock) {
-            lock.wait(120_000)
+        m.startLocalNow()
+        val deadline = System.currentTimeMillis() + 150_000
+        while (System.currentTimeMillis() < deadline) {
+            if (m.connected) {
+                return JSONObject().put("ok", true).put("url", m.serverUrl).toString()
+            }
+            if (!m.connecting && m.connectionError != null) return error(m.connectionError!!)
+            try {
+                Thread.sleep(300)
+            } catch (_: InterruptedException) {
+                break
+            }
         }
-        return result.toString()
+        return error(m.connectionError ?: "timeout")
     }
 
     /** GET /update/check：检查自更新，返回当前发行版选中的 APK。 */

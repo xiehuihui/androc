@@ -66,6 +66,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 fun QrScanDialog(
     onDismiss: () -> Unit,
     onResult: (String) -> Unit,
+    title: String = "扫描配对二维码",
+    subtitle: String = "对准电脑上 opencode pair 的二维码",
+    footnote: String = "二维码只在设备上解析；兑换成功后只保存地址和会话令牌。",
+    permissionError: String = "没有相机权限，可以改用「粘贴链接」",
 ) {
     val context = LocalContext.current
     var granted by remember {
@@ -77,7 +81,7 @@ fun QrScanDialog(
     var error by remember { mutableStateOf<String?>(null) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         granted = it
-        if (!it) error = "没有相机权限，可以改用「粘贴链接」"
+        if (!it) error = permissionError
     }
     LaunchedEffect(Unit) {
         if (!granted) launcher.launch(Manifest.permission.CAMERA)
@@ -97,9 +101,9 @@ fun QrScanDialog(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("扫描配对二维码", style = MiuixTheme.textStyles.title3)
+                    Text(title, style = MiuixTheme.textStyles.title3)
                     Text(
-                        "对准电脑上 opencode pair 的二维码",
+                        subtitle,
                         style = MiuixTheme.textStyles.footnote1,
                         color = MiuixTheme.colorScheme.onSurfaceSecondary,
                     )
@@ -208,7 +212,7 @@ fun QrScanDialog(
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                "二维码只在设备上解析；兑换成功后只保存地址和会话令牌。",
+                footnote,
                 style = MiuixTheme.textStyles.footnote2,
                 color = MiuixTheme.colorScheme.onSurfaceSecondary,
             )

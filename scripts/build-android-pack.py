@@ -21,6 +21,7 @@ import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MANIFEST = os.path.join(ROOT, "packs", "android", "manifest.json")
+OVERLAY_MARKER = ".androc-android-overlay-v1"
 
 
 def log(*args):
@@ -372,6 +373,89 @@ def check_16kb(rootfs):
         run([sys.executable, os.path.join(ROOT, "scripts", "check-16kb.py"), path], env=env)
 
 
+def runtime_rootfs_tar():
+    """packs-2 的 Android 覆盖层不重复携带 OC rootfs 已有的基础系统文件。"""
+    candidates = []
+    ver_file = os.path.join(ROOT, "runtime-pack.version")
+    if os.path.isfile(ver_file):
+        with open(ver_file, encoding="utf-8") as f:
+            candidates.append(os.path.join(
+                ROOT, ".cache", "packs", "runtime", f.read().strip(), "rootfs.tar.zst"))
+    candidates.append(os.path.join(
+        ROOT, "app", "src", "oc", "assets", "runtime", "rootfs.tar.zst"))
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    raise SystemExit("runtime rootfs archive not found (build runtime pack first)")
+
+
+def runtime_rootfs_entries(path):
+    """列出 runtime rootfs 相对 rootfs/ 的所有条目，用于剔除覆盖层里的重复文件。"""
+    output = subprocess.check_output(["tar", "--zstd", "-tf", path], text=True)
+    names = set()
+    for line in output.splitlines():
+        name = line.strip()
+        while name.startswith("./"):
+            name = name[2:]
+        if name.startswith("rootfs/"):
+            name = name[len("rootfs/"):]
+        if name:
+            names.add(name)
+    return names
+
+
+def overlay_members(rootfs, runtime_files):
+    """按 packs-2 规则筛选 Android 覆盖层条目（只含 JDK/SDK/Gradle 及少量依赖）。"""
+    drop_prefixes = (
+        "opt/android-sdk/build-tools/36.0.0/lib64/",
+        "opt/android-sdk/build-tools/36.0.0/lld-bin/",
+        "opt/android-sdk/build-tools/36.0.0/renderscript/",
+        "opt/android-sdk/platforms/android-37.0/data/res/",
+        "opt/android-sdk/platforms/android-37.0/skins/",
+        "opt/android-sdk/platforms/android-37.0/templates/",
+        "opt/android-sdk/platforms/android-37.0/optional/",
+        "opt/platform-tools/",
+        "usr/lib/jvm/java-21-openjdk/jmods/",
+        "usr/lib/jvm/java-21-openjdk/demo/",
+    )
+    drop_exact = {
+        "opt/android-sdk/platforms/android-37.0/android-stubs-src.jar",
+        "usr/lib/jvm/java-21-openjdk/lib/server/classes.jsa",
+        "usr/lib/jvm/java-21-openjdk/lib/server/classes_nocoops.jsa",
+    }
+    keep_extra_prefix = (
+        "usr/lib/", "usr/libexec/", "etc/ssl/", "etc/pkcs11/",
+        "usr/local/lib/", "usr/share/p11-kit/", "etc/ca-certificates/",
+    )
+
+    def excluded(rel):
+        if rel in drop_exact:
+            return True
+        return any(rel == p.rstrip("/") or rel.startswith(p) for p in drop_prefixes)
+
+    members = []
+    for dirpath, dirnames, filenames in os.walk(rootfs):
+        rel_dir = os.path.relpath(dirpath, rootfs)
+        rel_dir = "" if rel_dir == "." else rel_dir.replace(os.sep, "/")
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if not excluded(f"{rel_dir}/{d}" if rel_dir else d)
+        )
+        for name in dirnames + sorted(filenames):
+            rel = f"{rel_dir}/{name}" if rel_dir else name
+            if excluded(rel):
+                continue
+            include = False
+            if rel.startswith(("opt/android-sdk/", "opt/gradle/", "usr/lib/jvm/")):
+                include = True
+            elif any(rel.startswith(p) for p in keep_extra_prefix):
+                include = rel not in runtime_files
+            if include:
+                members.append(rel)
+    members.append(OVERLAY_MARKER)
+    return members
+
+
 def stage_pack(rootfs, manifest, install=False):
     version = manifest["version"]
     base = os.path.join(ROOT, ".cache", "packs", "android", version)
@@ -383,10 +467,18 @@ def stage_pack(rootfs, manifest, install=False):
     if os.path.isfile(resolv):
         os.remove(resolv)
     umount_chroot(rootfs)
-    log("pack", rootfs, "->", out)
+    with open(os.path.join(rootfs, OVERLAY_MARKER), "w", encoding="utf-8") as f:
+        f.write("1\n")
+    runtime_files = runtime_rootfs_entries(runtime_rootfs_tar())
+    rel_members = overlay_members(rootfs, runtime_files)
+    list_path = os.path.join(base, "overlay-files.txt")
+    with open(list_path, "w", encoding="utf-8") as f:
+        for rel in rel_members:
+            f.write("rootfs/" + rel + "\n")
+    log("pack overlay", rootfs, "->", out, f"({len(rel_members)} entries)")
     p1 = subprocess.Popen([
-        "tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0",
-        "--numeric-owner", "-C", base, "-cf", "-", "rootfs",
+        "tar", "--sort=name", "--no-recursion", "--mtime=@0", "--owner=0", "--group=0",
+        "--numeric-owner", "-C", base, "-cf", "-", "-T", list_path,
     ], stdout=subprocess.PIPE)
     p2 = subprocess.Popen(["zstd", "-19", "-T0", "-o", tmp], stdin=p1.stdout)
     if p1.stdout:
@@ -400,6 +492,7 @@ def stage_pack(rootfs, manifest, install=False):
     with open(out + ".sha256", "w", encoding="utf-8") as f:
         f.write(digest + "  " + os.path.basename(out) + "\n")
     result = dict(manifest)
+    result["layout"] = "overlay"
     result["output"] = {
         "file": os.path.basename(out),
         "sha256": digest,

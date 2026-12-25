@@ -108,11 +108,25 @@ class PackDownloadService : Service() {
 
     private fun updateNotification(moduleId: String) {
         val st = PackManager.snapshot(applicationContext).firstOrNull { it.id == moduleId } ?: return
-        val msg: String = st.error ?: st.message
-        val progress = when {
-            st.phase == "downloading" && st.totalBytes > 0 ->
-                ((st.doneBytes.toDouble() / st.totalBytes.toDouble()) * 1000).toInt().coerceIn(0, 1000)
-            st.phase == "verifying" || st.phase == "extracting" -> -1
+        val pct: Int = if (st.totalBytes > 0) {
+            ((st.doneBytes * 100) / st.totalBytes).toInt().coerceIn(0, 100)
+        } else 0
+        val msg: String = when (st.phase) {
+            "downloading" -> {
+                val speed = if (st.speedBytes > 0) " · " + PackManager.formatSpeed(st.speedBytes) else ""
+                "${st.message.ifBlank { "正在下载" }} · $pct%$speed · " +
+                    "${PackManager.formatBytes(st.doneBytes)}/${PackManager.formatBytes(st.totalBytes)}"
+            }
+            "verifying", "extracting" -> {
+                val p = if (st.phaseProgress >= 0) "，${st.phaseProgress}%" else ""
+                st.message.ifBlank { "正在处理…" } + p
+            }
+            else -> st.error ?: st.message
+        }
+        val progress: Int = when {
+            st.phase == "downloading" && st.totalBytes > 0 -> pct * 10
+            (st.phase == "verifying" || st.phase == "extracting") && st.phaseProgress >= 0 ->
+                st.phaseProgress * 10
             else -> -1
         }
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return

@@ -12,7 +12,7 @@ Androc 的复杂度集中在宿主：启动、挂载、解压、自愈。用户�
 | 1 | **单一运行时** | 所有进程都在 `proot -r <rootfs>` 内：opencode server、agent shell、终端、Gradle。`nativeLibraryDir/libproot.so` + `libproot_loader.so` 是唯一入口；rootfs 是 Alpine musl。 |
 | 2 | **单一权威路径** | `$HOME` 只有一套（`files/home` 的 canonical path）；server cwd 是 `$HOME`，会话 cwd 是用户项目；`nativeLibraryDir` 每次启动从 `ApplicationInfo` 读取。proot 把 `$HOME`、`/dev`、`/proc`、`/sys`、`/system`、`hosts`、`resolv.conf` 绑进 rootfs，路径在内外一致。 |
 | 3 | **rootfs 单一优先级** | 由 `MuslRootfs.dir` 唯一实现：`packs/android/builtin/rootfs` → `packs/android/<ver>/rootfs` → `runtime/<ver>/rootfs` → `runtime-core/rootfs` → `packs/runtime-core/<ver>/rootfs`。 |
-| 4 | **单一 APK + 按需组件** | 基础 APK 只含 UI；`oc`（OpenCode 内核 + rootfs + oc-tools）与 `android`（Android 编译环境，依赖 oc）由 `PackManager` 从 `packs-1` Release 下载并校验 SHA-256。不把大包重新打进 APK。 |
+| 4 | **单一 APK + 按需组件** | 基础 APK 只含 UI；`oc`（OpenCode 内核 + rootfs + 核心 oc-tools）、`oc-extra`（shellcheck/yq/git-lfs 等可选工具）、`android`（Android 覆盖层，依赖 oc，复用 OC rootfs 通过 proot bind 挂载）由 `PackManager` 从 `packs-2` Release 下载并校验 SHA-256。不把大包重新打进 APK。 |
 | 5 | **UI 单一来源** | `ui/` 是唯一 Compose 源码，不复制第二份；本机 server、shell、文件根由 `app/` 通过 `LocalRuntimeHost` / `LocalShellSpawner` 注入。 |
 | 6 | **自愈与续跑** | 内置 rootfs / pack 带 marker；解压先写临时目录再原子改名；失败清半成品，下次重试；启动前清理上一轮残留进程。 |
 | 7 | **启动按需** | App 启动只挂 UI；点“本机 → 启动并登录”才启动 opencode，前台服务负责保活；远程连接只走 HTTP/SSE。 |
@@ -81,7 +81,10 @@ Androc 的复杂度集中在宿主：启动、挂载、解压、自愈。用户�
    - 环境里固定 `OPENCODE_DISABLE_FFF=1`：旧内核（如 Kirin 960 / 4.9）上 fff 文件索引库
      会在首个 `/api/location` 死锁，导致 App 永远停在「正在启动本机 OpenCode」；
    - 后台（锁屏/刚切出去）被系统拒绝 `startForegroundService` 时不崩：记 pending，
-     回到前台由 Activity `onResume`（或健康检查循环）补启动。
+     回到前台由 Activity `onResume`（或健康检查循环）补启动；
+   - 启动期通过 `RuntimeStartProgress` 上报阶段进度和日志，登录页弹窗显示进度条+滚动日志
+     （失败后保留在「本机」面板可查）；装上 Android 编译环境时健康检查后再跑 `ToolchainCheck`
+     自检 java/aapt2/gradle，日志进入同一面板后才显示「全部就绪」并登录。
 3. **健康检查与登录。** 轮询 `/api/info`（Basic `opencode:<password>`）；通过后把
    `http://127.0.0.1:<port>` 和随机密码注入普通 `connect`，本机就是一套普通服务器。
 4. **终端。** `LocalRuntime.localShell` 在同一 rootfs 内启动 `/bin/bash -i -l`，由宿主注入 `:ui`；

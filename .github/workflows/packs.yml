@@ -1,17 +1,19 @@
 name: Tool Packs (arm64, manual)
 
 # 手动触发：在 GitHub Actions 页面点 Run workflow。
-# 在原生 arm64 runner 上构建全部端侧资产，打成一个 Release：
-#   runtime rootfs / android pack / oc-tools / gradle-deps / sdk-meta / opencode
+# 在原生 arm64 runner 上构建 packs-2 端侧资产并发布到一个 GitHub Release：
+#   opencode zst / runtime rootfs / oc-tools-2 / oc-extra-1 /
+#   android-pack 覆盖层 / gradle-deps / sdk-meta / packs.json
 # 不自动发 App；需要 App 版本时再走 Release workflow。
+# 资产哈希变化时，把本次生成的 PackCatalog.kt 一并提交到仓库。
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag（留空自动生成 toolpacks-<日期>-<run>）"
+        description: "Release tag（默认 packs-2）"
         required: false
-        default: ""
+        default: "packs-2"
       publish:
         description: "创建/更新 GitHub Release"
         type: boolean
@@ -27,7 +29,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build all assets on arm64
+    name: Build packs-2 assets on arm64
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
@@ -47,13 +49,13 @@ jobs:
       - name: Build runtime rootfs pack
         run: sudo -E python3 scripts/build-runtime-pack.py --stage all --install
 
-      - name: Build Android toolchain pack
+      - name: Build Android toolchain pack (overlay)
         run: sudo -E python3 scripts/build-android-pack.py --stage all --install
 
       - name: Fix ownership after root builds
         run: sudo chown -R "$USER":"$USER" app/src/oc/assets app/src/apk/assets .cache || true
 
-      - name: Build OC tools layer
+      - name: Build OC tools layer + optional extra
         run: bash scripts/build-oc-tools.sh
 
       - name: Build Android SDK metadata patch
@@ -74,29 +76,17 @@ jobs:
       - name: Fetch pinned opencode binary
         run: python3 scripts/fetch-opencode.py
 
-      - name: Collect assets
+      - name: Collect packs-2 assets
         id: collect
         run: |
           set -euo pipefail
-          RVER="$(cat runtime-pack.version)"
-          AVER="$(cat android-pack.version)"
-          mkdir -p out
-          cp ".cache/packs/runtime/$RVER/rootfs.tar.zst" out/runtime-rootfs.tar.zst
-          cp ".cache/packs/android/$AVER/pack.tar.zst" out/android-pack.tar.zst
-          cp ".cache/packs/runtime/$RVER/manifest.out.json" out/runtime-manifest.json
-          cp ".cache/packs/android/$AVER/manifest.out.json" out/android-manifest.json
-          cp app/src/oc/assets/runtime/oc-tools.tar.zst out/oc-tools.tar.zst
-          cp app/src/apk/assets/android/gradle-deps.tar.zst out/gradle-deps.tar.zst
-          cp app/src/apk/assets/android/sdk-meta.tar.zst out/sdk-meta.tar.zst
-          cp app/src/oc/jniLibs/arm64-v8a/libopencode2_bin.so out/opencode-arm64-musl
-          cp opencode.version out/opencode.version
-          ( cd out && sha256sum $(ls | grep -v '^SHA256SUMS.txt$') > SHA256SUMS.txt )
           TAG="${{ inputs.tag }}"
           if [ -z "$TAG" ]; then
-            TAG="toolpacks-$(date -u +%Y%m%d-%H%M)-${GITHUB_RUN_NUMBER}"
+            TAG="packs-2-$(date -u +%Y%m%d-%H%M)-${GITHUB_RUN_NUMBER}"
           fi
+          bash scripts/collect-packs2.sh out "$TAG"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          ls -lh out
+          echo "PackCatalog.kt 已在工作区更新；若资产哈希变化，请提交它。"
 
       - name: Log asset metadata (no download needed)
         run: |
@@ -106,19 +96,28 @@ jobs:
           echo "== runtime rootfs =="
           ls -lh ".cache/packs/runtime/$RVER/rootfs.tar.zst"
           echo "entries: $(tar --zstd -tf ".cache/packs/runtime/$RVER/rootfs.tar.zst" | wc -l)"
-          echo "== android pack =="
+          echo "== android overlay pack =="
           ls -lh ".cache/packs/android/$AVER/pack.tar.zst"
           echo "entries: $(tar --zstd -tf ".cache/packs/android/$AVER/pack.tar.zst" | wc -l)"
+          tar --zstd -tf ".cache/packs/android/$AVER/pack.tar.zst" | grep -x 'rootfs/.androc-android-overlay-v1' >/dev/null
           echo "package.xml: $(tar --zstd -tf ".cache/packs/android/$AVER/pack.tar.zst" | grep -c 'platforms/android-37.0/package.xml' || true)"
-          echo "== oc-tools =="
+          echo "jmods entries (expect 0): $(tar --zstd -tf ".cache/packs/android/$AVER/pack.tar.zst" | grep -c '/jmods/' || true)"
+          echo "duplicate platform-tools entries (expect 0): $(tar --zstd -tf ".cache/packs/android/$AVER/pack.tar.zst" | grep -c '^rootfs/opt/platform-tools/' || true)"
+          echo "== oc-tools core =="
           ls -lh app/src/oc/assets/runtime/oc-tools.tar.zst
-          echo "tools: $(tar --zstd -tf app/src/oc/assets/runtime/oc-tools.tar.zst | grep -E 'usr/bin/(rg|fd|jq|yq|gcc|g\+\+|cmake|ninja|zip|rsync|openssl|git-lfs)$' | wc -l)"
+          echo "core tools: $(tar --zstd -tf app/src/oc/assets/runtime/oc-tools.tar.zst | grep -E '^usr/bin/(rg|fd|jq|gcc|g\+\+|cmake|ninja|zip|rsync|openssl)$' | wc -l)"
+          echo "lto/ctest/cpack entries (expect 0): $(tar --zstd -tf app/src/oc/assets/runtime/oc-tools.tar.zst | grep -E '/(lto1|lto-wrapper|lto-dump|ctest|cpack)$' | wc -l || true)"
+          echo "== oc-extra =="
+          ls -lh app/src/oc/assets/runtime/oc-extra.tar.zst
+          echo "extra tools: $(tar --zstd -tf app/src/oc/assets/runtime/oc-extra.tar.zst | grep -E '^usr/bin/(shellcheck|yq|git-lfs|htop|tmux|lsof|perl)$' | wc -l)"
           echo "== gradle seed =="
           ls -lh app/src/apk/assets/android/gradle-deps.tar.zst
           echo "== sdk meta =="
           ls -lh app/src/apk/assets/android/sdk-meta.tar.zst
-          echo "== opencode =="
-          ls -lh app/src/oc/jniLibs/arm64-v8a/libopencode2_bin.so
+          echo "== opencode zst =="
+          ls -lh out/opencode-*-arm64-musl.zst
+          echo "== packs.json =="
+          cat out/packs.json
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v7
@@ -140,8 +139,8 @@ jobs:
             gh release edit "$TAG" --prerelease
           else
             gh release create "$TAG" out/* \
-              --title "Tool packs $TAG" \
-              --notes "手动触发的 arm64 全量资产构建：runtime rootfs、android pack、oc-tools、gradle-deps、sdk-meta、opencode。" \
+              --title "扩展包镜像 $TAG（packs-2 精简）" \
+              --notes "由 Tool Packs workflow 自动构建的 packs-2 精简资产：opencode zst、runtime rootfs、oc-tools-2（核心工具）、oc-extra-1（可选扩展工具）、android-pack 覆盖层（复用 OC rootfs）、gradle-deps、sdk-meta、packs.json。" \
               --prerelease
           fi
 

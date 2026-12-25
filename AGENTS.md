@@ -86,3 +86,6 @@
    `origin`（`xiehuihui/androc`）；禁止向 `upstream`（`a2heng/androc`）推送分支/tag、
    创建 PR 或发起任何写操作（此前误开的 PR 已关闭）。正式 Release 在 fork 上用
    签名 secrets 构建，签名密钥在本机 `C:\Users\xie\androc-signing\`，只备份、不入库。
+15. **不要每有小改动就发版。** 日常改代码、修 bug、加功能只改本地并做 debug 验证，不自动升版本号、
+   不重写 `RELEASE_NOTES.md`、不提交 tag、不触发 Release；只有用户明确说「生成 release / 发版」后
+   再按第 7 条与 `docs/development.md` 第 7 节的发布流程执行。

@@ -378,6 +378,13 @@ fun SettingsScreen(model: AppModel) {
                     onClick = { showComponents = true },
                     endActions = { Chevron() },
                 )
+                SettingsDivider()
+                top.yukonga.miuix.kmp.basic.BasicComponent(
+                    title = "OC 扩展工具",
+                    summary = componentSummaryText(model.componentById("oc-extra")),
+                    onClick = { showComponents = true },
+                    endActions = { Chevron() },
+                )
             }
 
             // ------------------------------------------------------------ 更新

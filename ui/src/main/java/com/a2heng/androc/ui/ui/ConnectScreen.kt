@@ -52,15 +52,18 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.a2heng.androc.ui.data.AppBuild
 import com.a2heng.androc.ui.data.AppModel
 import com.a2heng.androc.ui.data.ConnectionKind
+import com.a2heng.androc.ui.data.LocalStartStatus
 import com.a2heng.androc.ui.data.Pairing
 import com.a2heng.androc.ui.data.SavedConnection
 import com.a2heng.androc.ui.data.connectionKindOf
@@ -757,6 +760,7 @@ fun ConnectScreen(model: AppModel) {
         }
     }
     if (model.connecting && !model.pairing && selected == LoginMode.Local) {
+        val status = model.localStart
         top.yukonga.miuix.kmp.overlay.OverlayDialog(
             show = true,
             onDismissRequest = { model.cancelConnect() },
@@ -764,15 +768,42 @@ fun ConnectScreen(model: AppModel) {
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                top.yukonga.miuix.kmp.basic.CircularProgressIndicator(progress = null, size = 28.dp)
-                Spacer(Modifier.height(12.dp))
+                val stage = status?.stage?.takeIf { it.isNotBlank() } ?: "正在启动本机 OpenCode…"
                 Text(
-                    "正在启动本机 OpenCode…",
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.onSurfaceSecondary,
+                    stage,
+                    style = MiuixTheme.textStyles.title4,
+                    textAlign = TextAlign.Center,
                 )
-                Spacer(Modifier.height(10.dp))
+                val p = status?.progress ?: -1
+                if (p >= 0) {
+                    top.yukonga.miuix.kmp.basic.LinearProgressIndicator(
+                        progress = (p / 100f).coerceIn(0f, 1f),
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 6.dp,
+                        colors = top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults.progressIndicatorColors(
+                            foregroundColor = MiuixTheme.colorScheme.primary,
+                            backgroundColor = MiuixTheme.colorScheme.surfaceContainerHigh,
+                        ),
+                    )
+                    Text(
+                        "$p%",
+                        style = MiuixTheme.textStyles.footnote2,
+                        color = MiuixTheme.colorScheme.onSurfaceSecondary,
+                    )
+                } else {
+                    top.yukonga.miuix.kmp.basic.CircularProgressIndicator(progress = null, size = 28.dp)
+                }
+                val logs = status?.logs.orEmpty()
+                if (logs.isNotEmpty()) {
+                    LocalStartLogBox(
+                        logs = logs,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(190.dp),
+                    )
+                }
                 top.yukonga.miuix.kmp.basic.TextButton(
                     text = "取消",
                     onClick = { model.cancelConnect() },
@@ -917,6 +948,30 @@ private fun LocalPanel(model: AppModel) {
         FormError(null, err)
         Spacer(Modifier.height(10.dp))
     }
+    val failedLogs = if (!model.connecting) model.localStart?.logs.orEmpty() else emptyList()
+    if (failedLogs.isNotEmpty()) {
+        top.yukonga.miuix.kmp.basic.Card {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+            ) {
+                Text(
+                    "启动日志",
+                    style = type.footnote1,
+                    color = colors.onSurfaceSecondary,
+                )
+                Spacer(Modifier.height(6.dp))
+                LocalStartLogBox(
+                    logs = failedLogs,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(160.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+    }
     when {
         oc == null -> {
             top.yukonga.miuix.kmp.basic.Button(
@@ -995,6 +1050,36 @@ private fun LocalPanel(model: AppModel) {
     }
     if (confirmInstall && oc != null) {
         ComponentInstallConfirmDialog(model, oc, onDismiss = { confirmInstall = false })
+    }
+}
+
+/** 启动进度弹窗里的实时日志窗口：等宽小字、自动滚到最新一行。 */
+@Composable
+private fun LocalStartLogBox(logs: List<String>, modifier: Modifier = Modifier) {
+    val colors = MiuixTheme.colorScheme
+    val scroll = rememberScrollState()
+    LaunchedEffect(logs.size) {
+        try {
+            scroll.scrollTo(scroll.maxValue)
+        } catch (_: Exception) {
+        }
+    }
+    Column(
+        modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(colors.surfaceContainerHigh)
+            .verticalScroll(scroll)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+    ) {
+        logs.forEach { line ->
+            Text(
+                line,
+                style = MiuixTheme.textStyles.footnote2,
+                color = colors.onSurfaceSecondary,
+                fontFamily = FontFamily.Monospace,
+                lineHeight = 15.sp,
+            )
+        }
     }
 }
 

@@ -726,6 +726,10 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     // ---- 本机扩展组件（OpenCode 运行时 / Android 编译环境） -------------------
     var components by mutableStateOf<List<ComponentStatus>>(emptyList())
         private set
+
+    /** 本机运行时启动进度与实时日志（登录页启动弹窗 / 失败后留在登录页）。 */
+    var localStart by mutableStateOf<LocalStartStatus?>(null)
+        private set
     private val componentMainHandler = Handler(Looper.getMainLooper())
     private var componentListener: (() -> Unit)? = null
 
@@ -2007,6 +2011,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 connecting = false
                 autoConnecting = false
                 hadConnected = true
+                localStart = null
                 updateNetworkState(null)
                 if (remember) {
                     prefs.edit().putString("url", target).putString("password", pwd).apply()
@@ -2024,10 +2029,15 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                val errText = friendlyError(e.message ?: e.javaClass.simpleName)
                 connecting = false
                 autoConnecting = false
                 connected = false
-                connectionError = friendlyError(e.message ?: e.javaClass.simpleName)
+                connectionError = errText
+                localStart = localStart?.let { st ->
+                    val logs = (st.logs + "连接失败：$errText").takeLast(80)
+                    st.copy(stage = "连接失败", progress = 100, logs = logs, done = true)
+                }
                 // 登录页第一次连不上就停在这里，不要一直「连接中」；
                 // 只有用过一段时间后掉线才自动退避重连。
                 if (hadConnected) {
@@ -2056,6 +2066,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         connecting = false
         autoConnecting = false
         connectionError = null
+        localStart = null
     }
 
     private fun stopRetry() {
@@ -2075,6 +2086,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         hadConnected = false
         connecting = false
         autoConnecting = false
+        localStart = null
         ConnectionService.stop(getApplication())
         eventJob?.cancel()
         eventJob = null
@@ -2175,15 +2187,26 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
         connecting = true
         connectionError = null
+        localStart = LocalStartStatus(stage = "准备启动本机运行时…", progress = 0)
         launcher.start(
             { localUrl, localPwd ->
-                connect(localUrl, localPwd, remember = true, fromLauncher = true)
+                componentMainHandler.post {
+                    localStart = localStart?.copy(stage = "连接 OpenCode…", progress = 96)
+                    connect(localUrl, localPwd, remember = true, fromLauncher = true)
+                }
             },
             { message ->
-                connecting = false
-                autoConnecting = false
-                connectionError = "本机 OpenCode 启动失败：$message"
+                componentMainHandler.post {
+                    connecting = false
+                    autoConnecting = false
+                    localStart = localStart?.let { st ->
+                        val logs = (st.logs + "启动失败：$message").takeLast(80)
+                        st.copy(stage = "启动失败", progress = 100, logs = logs, done = true)
+                    }
+                    connectionError = "本机 OpenCode 启动失败：$message"
+                }
             },
+            { status -> componentMainHandler.post { localStart = status } },
         )
     }
 

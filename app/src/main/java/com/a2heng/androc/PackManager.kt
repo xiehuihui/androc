@@ -34,7 +34,43 @@ internal object PackManager {
         val totalBytes: Long = 0L,
         val message: String = "",
         val error: String? = null,
+        /** 当前下载速度（字节/秒），非下载阶段为 0。 */
+        val speedBytes: Long = 0L,
+        /** 当前阶段（校验/解压）进度 0..100，未知为 -1。 */
+        val phaseProgress: Int = -1,
     )
+
+    /** 平滑下载速度：500ms 采样窗口 + 指数滑动平均，避免数字乱跳。 */
+    private class SpeedMeter {
+        private var windowAt = 0L
+        private var windowBytes = 0L
+        private var speed = 0L
+
+        fun reset() {
+            windowAt = 0L
+            windowBytes = 0L
+            speed = 0L
+        }
+
+        fun sample(done: Long): Long {
+            val now = System.currentTimeMillis()
+            if (windowAt == 0L) {
+                windowAt = now
+                windowBytes = done
+                return 0L
+            }
+            val dt = now - windowAt
+            if (dt >= 500L) {
+                val inst = ((done - windowBytes).coerceAtLeast(0L) * 1000.0 / dt).toLong()
+                speed = if (speed <= 0L) inst else (speed * 0.6 + inst * 0.4).toLong()
+                windowAt = now
+                windowBytes = done
+            }
+            return speed
+        }
+
+        fun current(): Long = speed
+    }
 
     private class CancelledException : IOException("已取消")
 
@@ -68,6 +104,7 @@ internal object PackManager {
         val app = ctx.applicationContext
         return when (id) {
             "oc" -> ocReady(app)
+            "oc-extra" -> RuntimeAssets.extraReady(app)
             "android" -> androidReady(app)
             else -> false
         }
@@ -76,10 +113,8 @@ internal object PackManager {
     @JvmStatic
     fun snapshot(ctx: Context): List<ComponentStatus> {
         val app = ctx.applicationContext
-        val installedOc = ocReady(app)
-        val installedAndroid = androidReady(app)
         return PackCatalog.modules.map { m ->
-            val installed = if (m.id == "oc") installedOc else installedAndroid
+            val installed = isInstalled(app, m.id)
             val st = synchronized(LOCK) { states[m.id] }
             val phase = when {
                 installed -> "installed"
@@ -103,6 +138,8 @@ internal object PackManager {
                 totalBytes = if (installed) m.totalBytes else (st?.totalBytes ?: m.totalBytes),
                 message = if (installed) "已安装" else (st?.message ?: ""),
                 error = if (installed) null else st?.error,
+                speedBytes = if (installed) 0L else (st?.speedBytes ?: 0L),
+                phaseProgress = if (installed) 100 else (st?.phaseProgress ?: -1),
             )
         }
     }
@@ -170,7 +207,7 @@ internal object PackManager {
                 return
             }
             if (isInstalled(app, moduleId)) return
-            if (moduleId == "android" && !ocReady(app)) {
+            if ((moduleId == "android" || moduleId == "oc-extra") && !ocReady(app)) {
                 setStateLocked(
                     moduleId,
                     JobState("failed", 0, mod.totalBytes, "", "请先安装 OpenCode 运行时"),
@@ -253,12 +290,16 @@ internal object PackManager {
                 AndroidAssets.uninstall(app)
                 GradleSeed.uninstall(app)
             }
+            "oc-extra" -> {
+                RuntimeAssets.uninstallExtra(app)
+            }
             else -> return "未知组件"
         }
         cacheDir(app, moduleId).let { RuntimeAssets.deleteTree(it) }
         synchronized(LOCK) {
             states.remove(moduleId)
-            // 卸载 OC 时连带 Android 依赖也清掉状态（Android 已要求先卸载）
+            // 卸载 OC 时连带删除扩展工具状态（整个 runtime-core 已清空）
+            if (moduleId == "oc") states.remove("oc-extra")
         }
         notifyChanged(true)
         return null
@@ -303,7 +344,7 @@ internal object PackManager {
         val mod = PackCatalog.module(moduleId) ?: return
         try {
             // 二次校验前置条件（界面可能在准备期间卸载了另一个组件）
-            if (moduleId == "android" && !ocReady(app)) {
+            if ((moduleId == "android" || moduleId == "oc-extra") && !ocReady(app)) {
                 throw IOException("请先安装 OpenCode 运行时")
             }
             val cache = cacheDir(app, moduleId)
@@ -334,6 +375,7 @@ internal object PackManager {
             }
 
             var baseDone = 0L
+            val meter = SpeedMeter()
             for (f in mod.files) {
                 checkCancelled()
                 val dest = File(cache, f.asset)
@@ -348,17 +390,27 @@ internal object PackManager {
                 val part = File(cache, f.asset + ".part")
                 if (dest.isFile) dest.delete()
                 if (part.isFile && part.length() > f.size) part.delete()
+                meter.reset()
                 setState(
                     moduleId,
-                    JobState("downloading", baseDone + minOf(part.length(), f.size), mod.totalBytes, "正在下载 ${f.asset}"),
+                    JobState(
+                        "downloading",
+                        baseDone + minOf(part.length(), f.size),
+                        mod.totalBytes,
+                        "正在下载 ${f.asset}",
+                    ),
                 )
-                downloadWithResume(app, moduleId, f, part, baseDone, mod.totalBytes)
+                downloadWithResume(app, moduleId, f, part, baseDone, mod.totalBytes, meter)
 
+                val verifyMsg = "正在校验 ${f.asset}"
                 setState(
                     moduleId,
-                    JobState("verifying", baseDone + f.size, mod.totalBytes, "正在校验 ${f.asset}"),
+                    JobState("verifying", baseDone + f.size, mod.totalBytes, verifyMsg, phaseProgress = 0),
                 )
-                val digest = sha256(part)
+                val digest = sha256(part) { done, total ->
+                    val pct = pctOf(done, total)
+                    updatePhaseProgress(moduleId, "verifying", pct, verifyMsg)
+                }
                 if (digest != f.sha256) {
                     part.delete()
                     throw IOException("文件校验失败：${f.asset}（SHA-256 不匹配，请重试）")
@@ -376,6 +428,7 @@ internal object PackManager {
             setState(moduleId, JobState("extracting", baseDone, mod.totalBytes, "正在解压安装…"))
             when (moduleId) {
                 "oc" -> installOc(app, mod, cache, baseDone)
+                "oc-extra" -> installExtra(app, mod, cache, baseDone)
                 "android" -> installAndroid(app, mod, cache, baseDone)
                 else -> throw IOException("未知组件")
             }
@@ -429,6 +482,22 @@ internal object PackManager {
         setState(moduleId, JobState(phase, done, total, message))
     }
 
+    private fun pctOf(done: Long, total: Long): Int {
+        if (total <= 0L) return -1
+        return ((done.coerceIn(0L, total) * 100L) / total).toInt().coerceIn(0, 100)
+    }
+
+    /** 只更新校验/解压阶段的进度百分比，沿用当前 doneBytes/totalBytes。 */
+    private fun updatePhaseProgress(moduleId: String, phase: String, pct: Int, message: String) {
+        synchronized(LOCK) {
+            val cur = states[moduleId] ?: return
+            if (cur.phase != phase) return
+            if (cur.phaseProgress == pct && cur.message == message) return
+            states[moduleId] = cur.copy(phaseProgress = pct, message = message)
+        }
+        notifyChanged()
+    }
+
     private fun downloadWithResume(
         app: Context,
         moduleId: String,
@@ -436,6 +505,7 @@ internal object PackManager {
         part: File,
         baseDone: Long,
         totalBytes: Long,
+        meter: SpeedMeter,
     ) {
         val url = PackCatalog.url(f)
         var attempt = 0
@@ -468,6 +538,7 @@ internal object PackManager {
                     part.createNewFile()
                 }
                 var written = if (resumable) part.length() else 0L
+                meter.reset()
                 setState(moduleId, "downloading", baseDone + written, totalBytes, "正在下载 ${f.asset}")
                 FileOutputStream(part, resumable).use { out ->
                     conn.inputStream.use { input ->
@@ -481,7 +552,8 @@ internal object PackManager {
                                 if (written > f.size) {
                                     throw IOException("响应超出预期大小")
                                 }
-                                setStateLockedProgress(moduleId, baseDone + written, totalBytes)
+                                val done = baseDone + written
+                                setStateLockedProgress(moduleId, done, totalBytes, meter.sample(done))
                             }
                             n = input.read(buf)
                         }
@@ -497,6 +569,7 @@ internal object PackManager {
                 val remainingText = if (attempt >= 3) "重试中（第 $attempt 次）…"
                 else "网络异常，准备重试（第 $attempt 次）…"
                 val st = stateSnapshot(moduleId)
+                meter.reset()
                 setState(
                     moduleId,
                     JobState(
@@ -520,10 +593,16 @@ internal object PackManager {
         }
     }
 
-    private fun setStateLockedProgress(moduleId: String, done: Long, total: Long) {
+    private fun setStateLockedProgress(moduleId: String, done: Long, total: Long, speedBytes: Long) {
         synchronized(LOCK) {
             val cur = states[moduleId] ?: return
-            states[moduleId] = cur.copy(phase = "downloading", doneBytes = done, totalBytes = total)
+            states[moduleId] = cur.copy(
+                phase = "downloading",
+                doneBytes = done,
+                totalBytes = total,
+                speedBytes = speedBytes,
+                phaseProgress = -1,
+            )
         }
         // 节流由 notifyChanged 内部的 150ms 控制；通知栏由服务轮询 snapshot 更新
         notifyChanged()
@@ -568,17 +647,34 @@ internal object PackManager {
         val toolsFile = mod.files.first { it.asset.contains("oc-tools") }
         val toolsArchive = File(cache, toolsFile.asset)
 
-        setState("oc", "extracting", progressBase, mod.totalBytes, "正在安装 opencode 内核…")
-        RuntimeAssets.installBinary(app, File(cache, binFile.asset))
+        setState("oc", JobState("extracting", progressBase, mod.totalBytes, "正在解压 opencode 内核…", phaseProgress = 0))
+        RuntimeAssets.installBinary(app, File(cache, binFile.asset)) { done, total ->
+            updatePhaseProgress("oc", "extracting", pctOf(done, total), "正在解压 opencode 内核")
+        }
         checkCancelled()
 
-        setState("oc", "extracting", progressBase, mod.totalBytes, "正在解压 Alpine rootfs…")
-        RuntimeAssets.installRootfs(app, File(cache, rootfsFile.asset))
+        setState("oc", JobState("extracting", progressBase, mod.totalBytes, "正在解压 Alpine rootfs…", phaseProgress = 0))
+        RuntimeAssets.installRootfs(app, File(cache, rootfsFile.asset)) { done, total ->
+            updatePhaseProgress("oc", "extracting", pctOf(done, total), "正在解压 Alpine rootfs")
+        }
         checkCancelled()
 
-        setState("oc", "extracting", progressBase, mod.totalBytes, "正在解压命令行工具层…")
+        setState("oc", JobState("extracting", progressBase, mod.totalBytes, "正在解压命令行工具层…", phaseProgress = 0))
         RuntimeAssets.storeToolsArchive(app, toolsArchive)
-        RuntimeAssets.ensureTools(app, RuntimeAssets.rootfs(app))
+        RuntimeAssets.ensureTools(app, RuntimeAssets.rootfs(app)) { done, total ->
+            updatePhaseProgress("oc", "extracting", pctOf(done, total), "正在解压命令行工具层")
+        }
+        RuntimeAssets.dropToolsArchive(app)
+    }
+
+    private fun installExtra(app: Context, mod: PackCatalog.Module, cache: File, progressBase: Long) {
+        val archiveFile = mod.files.first()
+        val rootfs = RuntimeAssets.rootfs(app) ?: throw IOException("OC rootfs 未安装")
+        setState("oc-extra", JobState("extracting", progressBase, mod.totalBytes, "正在解压扩展工具…", phaseProgress = 0))
+        RuntimeAssets.storeExtraArchive(app, File(cache, archiveFile.asset))
+        RuntimeAssets.ensureExtra(app, rootfs) { done, total ->
+            updatePhaseProgress("oc-extra", "extracting", pctOf(done, total), "正在解压扩展工具")
+        }
     }
 
     private fun installAndroid(app: Context, mod: PackCatalog.Module, cache: File, progressBase: Long) {
@@ -589,33 +685,56 @@ internal object PackManager {
         RuntimeAssets.deleteTree(dir)
         if (!dir.mkdirs() && !dir.isDirectory) throw IOException("无法创建 $dir")
 
-        setState("android", "extracting", progressBase, mod.totalBytes, "正在解压 Android 工具链…")
-        RuntimeAssets.extractArchive(File(cache, packFile.asset), dir)
-        val rootfs = File(dir, "rootfs")
-        if (!rootfs.isDirectory) throw IOException("Android 工具链包缺少 rootfs")
+        setState("android", JobState("extracting", progressBase, mod.totalBytes, "正在解压 Android 工具链…", phaseProgress = 0))
+        RuntimeAssets.extractArchive(File(cache, packFile.asset), dir) { done, total ->
+            updatePhaseProgress("android", "extracting", pctOf(done, total), "正在解压 Android 工具链")
+        }
+        val overlay = File(dir, "rootfs")
+        if (!overlay.isDirectory) throw IOException("Android 工具链包缺少 rootfs")
+        if (!File(overlay, AndroidAssets.OVERLAY_MARKER).isFile) {
+            throw IOException("Android 工具链包格式过旧，请更新应用后重试")
+        }
         checkCancelled()
 
-        setState("android", "extracting", progressBase, mod.totalBytes, "正在写入 SDK 元数据…")
-        RuntimeAssets.extractArchive(File(cache, sdkMetaFile.asset), rootfs)
+        setState("android", JobState("extracting", progressBase, mod.totalBytes, "正在写入 SDK 元数据…", phaseProgress = 0))
+        RuntimeAssets.extractArchive(File(cache, sdkMetaFile.asset), overlay) { done, total ->
+            updatePhaseProgress("android", "extracting", pctOf(done, total), "正在写入 SDK 元数据")
+        }
         AndroidAssets.markInstalled(dir)
         checkCancelled()
 
-        setState("android", "extracting", progressBase, mod.totalBytes, "正在解压 Gradle 离线缓存…")
-        GradleSeed.installFromArchive(app, File(cache, gradleFile.asset))
+        setState("android", JobState("extracting", progressBase, mod.totalBytes, "正在解压 Gradle 离线缓存…", phaseProgress = 0))
+        GradleSeed.installFromArchive(app, File(cache, gradleFile.asset)) { done, total ->
+            updatePhaseProgress("android", "extracting", pctOf(done, total), "正在解压 Gradle 离线缓存")
+        }
         checkCancelled()
 
-        setState("android", "extracting", progressBase, mod.totalBytes, "正在配置工具层与技能…")
-        RuntimeAssets.ensureTools(app, rootfs)
+        setState("android", JobState("extracting", progressBase, mod.totalBytes, "正在配置工具层与技能…", phaseProgress = 0))
+        val baseRootfs = RuntimeAssets.rootfs(app) ?: throw IOException("OC rootfs 未安装")
+        RuntimeAssets.ensureTools(app, baseRootfs) { done, total ->
+            updatePhaseProgress("android", "extracting", pctOf(done, total), "正在配置工具层")
+        }
         AndroidAssets.afterInstall(app, dir)
     }
 
-    private fun sha256(file: File): String {
+    private fun sha256(file: File, onProgress: ((Long, Long) -> Unit)? = null): String {
         val md = MessageDigest.getInstance("SHA-256")
+        val total = file.length()
         file.inputStream().use { input ->
             val buf = ByteArray(1 shl 16)
+            var done = 0L
+            var lastAt = 0L
             var n = input.read(buf)
             while (n > 0) {
                 md.update(buf, 0, n)
+                done += n
+                if (onProgress != null) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastAt >= 150L || done >= total) {
+                        lastAt = now
+                        onProgress(done, total)
+                    }
+                }
                 n = input.read(buf)
             }
         }
@@ -623,6 +742,12 @@ internal object PackManager {
         val sb = StringBuilder(bytes.size * 2)
         for (b in bytes) sb.append(String.format("%02x", b))
         return sb.toString()
+    }
+
+    @JvmStatic
+    fun formatSpeed(bytesPerSec: Long): String {
+        if (bytesPerSec <= 0L) return "0 B/s"
+        return formatBytes(bytesPerSec) + "/s"
     }
 
     @JvmStatic

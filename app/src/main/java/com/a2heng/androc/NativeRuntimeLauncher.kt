@@ -2,6 +2,7 @@ package com.a2heng.androc
 
 import android.content.Context
 import com.a2heng.androc.ui.data.LocalRuntimeLauncher
+import com.a2heng.androc.ui.data.LocalStartStatus
 
 /** 把共用的 UI 对话框接到本机 runtime 进程上。 */
 class NativeRuntimeLauncher(context: Context) : LocalRuntimeLauncher {
@@ -13,7 +14,11 @@ class NativeRuntimeLauncher(context: Context) : LocalRuntimeLauncher {
     override val version: String
         get() = NativeRuntime.installedVersion(context) ?: ""
 
-    override fun start(onReady: (url: String, password: String) -> Unit, onError: (String) -> Unit) {
+    override fun start(
+        onReady: (url: String, password: String) -> Unit,
+        onError: (String) -> Unit,
+        onProgress: (LocalStartStatus) -> Unit,
+    ) {
         NativeRuntimeService.start(context)
         Thread({
             try {

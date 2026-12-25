@@ -16,8 +16,8 @@ Gradle 属性：
 
 | 属性 | 默认 | 说明 |
 |---|---|---|
-| `-PandrocVersionName` | `app/build.gradle` 中的默认值（当前 `0.9.7-androc`） | 版本名；发版由 tag 推导 |
-| `-PandrocVersionCode` | `app/build.gradle` 中的默认值（当前 `28`） | 版本号；本地默认步进 0.0.1 |
+| `-PandrocVersionName` | `app/build.gradle` 中的默认值（当前 `0.9.8-androc`） | 版本名；发版由 tag 推导 |
+| `-PandrocVersionCode` | `app/build.gradle` 中的默认值（当前 `29`） | 版本号；本地默认步进 0.0.1 |
 | `-PandrocRequireSigning=1` | 关闭 | 没有签名材料时失败 |
 
 ## 2. 脚本（`scripts/`）
@@ -28,10 +28,14 @@ Gradle 属性：
 | `python3 scripts/fetch-opencode.py --latest` | 取上游最新稳定版并改写 `opencode.version` | 不建议本地为升级版本号而跑；只改版本文件即可 |
 | `python3 scripts/fetch-runtime.py` | 从 release 下载 oc 内置 musl rootfs（校验 `runtime-pack.sha256`） | `app/src/oc/assets/runtime/rootfs.tar.zst` |
 | `python3 scripts/fetch-android-pack.py` | 从 release 下载 apk 内置 Android 工具链包（校验 `android-pack.sha256`） | `app/src/apk/assets/android/pack.tar.zst` |
-| `sudo python3 scripts/build-runtime-pack.py --stage all --install --validate` | 本地 ARM64 chroot 构建 runtime rootfs | 同上产物 + `runtime-pack.version/sha256` |
-| `sudo python3 scripts/build-android-pack.py --stage all --install --validate` | 本地 ARM64 chroot 构建 Android 工具链包 | 同上产物 + `android-pack.version/sha256` |
-| `scripts/build-all-packs.sh` | 两个包一起构建 + 安装 + 验证 | 需要 root（chroot） |
-| `scripts/publish-packs.sh` | 把本地包发布到 androc release，供 CI 下载 | GitHub release assets |
+| `sudo python3 scripts/build-runtime-pack.py --stage all --install --validate` | 本地 ARM64 chroot 构建 runtime rootfs | `.cache/packs/runtime/2-0/rootfs.tar.zst` + `runtime-pack.version/sha256` |
+| `sudo python3 scripts/build-android-pack.py --stage all --install --validate` | 本地 ARM64 chroot 构建 Android 工具链，并打成复用 OC rootfs 的覆盖层包（packs-2） | `.cache/packs/android/4-0/pack.tar.zst`（含 `.androc-android-overlay-v1`）+ `android-pack.version/sha256` |
+| `scripts/build-all-packs.sh` | 两个基础包一起构建 + 安装 + 验证 | 需要 root（chroot）；完整 packs-2 资产走 `packs.yml` |
+| `bash scripts/build-oc-tools.sh` | 生成 OC 核心工具层与可选扩展工具层（zstd -19） | `app/src/oc/assets/runtime/oc-tools.tar.zst`、`oc-extra.tar.zst` |
+| `scripts/build-gradle-seed.sh` / `scripts/build-sdk-meta.sh` | 生成 Gradle 离线缓存（zstd -19）/ SDK 元数据补丁 | `app/src/apk/assets/android/gradle-deps.tar.zst`、`sdk-meta.tar.zst` |
+| `bash scripts/collect-packs2.sh [OUT] [TAG]` | 收集 packs-2 资产、生成 `packs.json` 并更新 `PackCatalog.kt` | 默认 `build/packs-out`，`TAG=packs-2` |
+| `python3 scripts/gen-pack-catalog.py OUT [--tag packs-2] [--write-catalog]` | 根据资产目录生成 `packs.json` 和 `PackCatalog.kt` | 资产文件名/大小/SHA-256 写入清单 |
+| `scripts/publish-packs.sh [OUT]` | 把本地 `build/packs-out` 发布到 fork 的 `packs-2` Release | GitHub release assets |
 | `python3 scripts/check-opencode-latest.py --strict` | 检查 `opencode.version` 是否最新 | 退出码 1 表示落后 |
 | `python3 scripts/check-16kb.py <apk…>` / `scripts/check-elf-align.py` | 检查 64 位 ELF 16 KB 页对齐 | 退出码 1 表示不合格 |
 | `scripts/deploy-debug.sh [serial] [--launch]` | 构建并安装 UI debug APK | 默认第一台在线 adb 设备 |
@@ -57,7 +61,7 @@ Gradle 属性：
 | `assembleRelease` | `app/build/outputs/apk/release/app-release.apk`（约 14 MB，applicationId `com.a2heng.androc`） |
 
 0.9.7 起只有一个统一 APK，不再需要运行 `fetch-*.py` 或构建三个 flavor；大体积的 OC 运行时和
-Android 编译环境由应用内按需下载（`PackCatalog` 指向 fork Release `packs-1`），构建 APK 不依赖这些大包。
+Android 编译环境由应用内按需下载（`PackCatalog` 指向 fork Release `packs-2`），构建 APK 不依赖这些大包。
 发布产物统一命名 `androc-<ver>.apk` + `.sha256`。
 
 真机安装与日志：
@@ -72,24 +76,34 @@ adb logcat -s OpenCodeLocal OpenCodeMusl OpenCodeAndroidAssets OpenCodeRuntimeAs
 无线 ADB 每次开关端口会变；仓库外全局有 `~/.config/opencode/scripts/wireless-adb.sh` 自动发现。
 连线/本机调试前先确认设备在线：`adb devices -l`。
 
-## 4. 全量端侧资产（arm64 手动 workflow）
+## 4. 端侧扩展包 packs-2（arm64 手动 workflow）
 
-GitHub Actions → `Tool Packs (arm64, manual)` → Run workflow。留空 tag 生成
-`toolpacks-<日期>-<run>`；产物包含：
+GitHub Actions → `Tool Packs (arm64, manual)` → Run workflow。`tag` 默认 `packs-2`；
+留空会生成 `packs-2-<日期>-<run>`。workflow 从源码构建并收集以下资产：
 
-- `runtime-rootfs.tar.zst`（OC runtime base）
-- `android-pack.tar.zst`（Android 编译环境 base）
-- `oc-tools.tar.zst`（rg/fd/jq/gcc/cmake/rsync/openssl/git-lfs 等）
-- `gradle-deps.tar.zst`（首次离线构建缓存）
-- `sdk-meta.tar.zst`（platform package.xml 补丁）
-- `opencode-arm64-musl` + `opencode.version`
+- `opencode-<opencode.version>-arm64-musl.zst`（单文件 zst 流，zstd -19）
+- `runtime-rootfs-<runtime-pack.version>.tar.zst`（OC runtime base）
+- `oc-tools-2.tar.zst`（核心命令行工具层，zstd -19）
+- `oc-extra-1.tar.zst`（可选扩展工具：shellcheck/yq/git-lfs/htop/tmux/lsof/perl）
+- `android-pack-<android-pack.version>.tar.zst`（仅 JDK/SDK/Gradle 覆盖层，marker `.androc-android-overlay-v1`，复用 OC rootfs）
+- `gradle-deps-1.tar.zst`（首次离线构建缓存，zstd -19）
+- `sdk-meta-1.tar.zst`（platform package.xml 补丁）
+- `packs.json`（模块清单与 SHA-256）
 
-按需下载的扩展包镜像放在 fork 的 `packs-1` Release（文件名/大小/SHA-256 固化在
-`PackCatalog.kt` 与 `packs.json`）：
-`opencode-2.6.7-arm64-musl.zst`、`runtime-rootfs-2-0.tar.zst`、`oc-tools-1.tar.zst`、
-`android-pack-3-0.tar.zst`、`gradle-deps-1.tar.zst`、`sdk-meta-1.tar.zst`。
-验证直接看 workflow 的 `Log asset metadata`（包大小、条目数、工具清单）或资产大小，
-不要下载大包再验。命令行触发：`gh workflow run packs.yml -f tag= -f publish=true`。
+构建流程：`build-runtime-pack.py` → `build-android-pack.py`（staging 全量 rootfs 做校验，
+打包时只输出覆盖层，去掉 JDK jmods/demo/CDS、x86_64 的 build-tools `lib64`/`lld-bin`/`renderscript`、
+SDK 壁纸/模板/stubs-src、重复的 platform-tools 和 OC rootfs 已有文件）→ `build-oc-tools.sh`
+（拆分 core/extra，core 去掉 LTO 编译器、`ctest`/`cpack` 和文档）→ `build-sdk-meta.sh` →
+`build-gradle-seed.sh` → `fetch-opencode.py` → `collect-packs2.sh`（生成 `packs.json` 与
+`PackCatalog.kt`，并汇总 `SHA256SUMS.txt`）。
+
+按需下载的扩展包镜像放在 fork 的 `packs-2` Release；`PackCatalog.kt` 与 `packs.json`
+记录文件名/大小/SHA-256。workflow 在 runner 工作区会重新生成 `PackCatalog.kt`，
+如果资产哈希有变化，需要把新生成的 `PackCatalog.kt` 提交回仓库，再发 App Release。
+
+验证直接看 workflow 的 `Log asset metadata`（包大小、条目数、工具清单、overlay marker、
+jmods/重复 platform-tools 为 0）或资产大小，不要下载大包再验。
+命令行触发：`gh workflow run packs.yml -f tag=packs-2 -f publish=true`。
 工具/环境变化用它重新出包，不因此重发基础包。
 
 ## 5. 调试接口（仅开发）
@@ -138,7 +152,7 @@ curl -s -H "$H" "$B/local"
 | 方法 | 路径 | 作用 |
 |---|---|---|
 | GET | `/ping` | 存活 |
-| GET | `/state` | UI 状态、连接、本机组件、已保存连接、更新进度 |
+| GET | `/state` | UI 状态、连接、本机组件、已保存连接、更新进度、本机启动进度 `localStart`（stage/progress/logs） |
 | POST | `/connect?url=&password=` | 连接并保存一个服务器 |
 | POST | `/start-local` | 启动本机组件并自动连接 |
 | GET | `/local` | 已装版本、是否运行、URL（NativeRuntime） |
@@ -147,10 +161,10 @@ curl -s -H "$H" "$B/local"
 | GET | `/musl?cmd=` | 在 proot rootfs 里跑一次性命令，返回输出 |
 | GET | `/plugins` | 兼容接口：返回按需组件状态（oc / android） |
 | POST | `/plugin/install\|uninstall?id=` | 兼容接口：提示组件改为应用内按需下载 |
-| GET | `/components` | 组件状态（installed / phase / 进度 / 错误） |
-| POST | `/components/install?module=oc\|android` | 下载并安装组件（debug 调试用） |
+| GET | `/components` | 组件状态（oc / oc-extra / android；installed / phase / `speedBytes` / `phaseProgress` / 错误） |
+| POST | `/components/install?module=oc\|oc-extra\|android` | 下载并安装组件（debug 调试用） |
 | POST | `/components/cancel` | 取消当前组件任务 |
-| POST | `/components/uninstall?module=oc\|android` | 卸载组件（保留 `$HOME` 数据） |
+| POST | `/components/uninstall?module=oc\|oc-extra\|android` | 卸载组件（保留 `$HOME` 数据） |
 | GET | `/update/check` | 检查自更新，返回发行版与 APK URL |
 | POST | `/update/download` | 下载并交给系统安装器 |
 
@@ -162,12 +176,12 @@ curl -s -H "$H" "$B/local"
 
 | # | 操作 | 期望 |
 |---|---|---|
-| 1 | 安装并打开 App | 直接进 UI（连接页）；本机运行时未安装时引导下载 OC 组件（约 288 MB，需可访问 GitHub） |
+| 1 | 安装并打开 App | 直接进 UI（连接页）；本机运行时未安装时引导下载 OC 组件（约 197 MB，需可访问 GitHub） |
 | 2 | 下载并安装 OC 组件 | 通知栏显示进度，可取消/续传；完成后“本机”可启动 |
 | 3 | “本机” → “启动并登录” | 前台通知出现，随后提示 OpenCode 已在本机运行 |
 | 4 | 新建会话，发一句话 | 流式回复；选择模型遵循 [`client.md`](client.md) |
 | 5 | 打开终端 | `git --version`、`python3 --version`、`node --version` 均有输出 |
-| 6 | 设置 → 本机组件 → 安装 Android 编译环境 | 下载约 515 MB，安装后可编译 Android 项目：`./gradlew assembleDebug` 输出 `BUILD SUCCESSFUL` |
+| 6 | 设置 → 本机组件 → 安装 Android 编译环境 | 下载约 324 MB（覆盖层，复用 OC rootfs），安装后可编译 Android 项目：`./gradlew assembleDebug` 输出 `BUILD SUCCESSFUL`；可选 OC 扩展工具约 18 MB |
 | 7 | 打开文件/预览/音频 | 文件列表、图片/音频预览正常；音频/视频不自动播放 |
 
 辅助检查：
@@ -196,9 +210,12 @@ scripts/vm-test.sh oc                 # 内置运行时在 x86_64 上跑不起�
 
 ## 7. 发布流程与版本
 
-1. 确认扩展包镜像可用（`packs-1` Release 资产与 `PackCatalog.kt` 的 URL/大小/SHA-256 一致）。
+> **发版时机：** 不要每有小改动就生成一版 Release。日常修复/功能只改本地并走 debug 验证，
+> 不升版本号、不改 `RELEASE_NOTES.md`、不打 tag；等用户明确说「生成 release」后再执行下面的流程。
+
+1. 确认扩展包镜像可用（`packs-2` Release 资产与 `PackCatalog.kt` 的 URL/大小/SHA-256 一致）。
 2. 本地默认版本号步进 **0.0.1**：改 `app/build.gradle` 的默认 `androcVersionCode` +1、
-   `androcVersionName` 更新小版本（当前 `0.9.7` / `28`）。
+   `androcVersionName` 更新小版本（当前 `0.9.8` / `29`）。
 3. 用中文重写 `RELEASE_NOTES.md`（只保留当前版本，CI 把它当 Release 正文），并同步文档里的版本号。
 4. 构建并真机验证统一 release（`./gradlew :app:assembleRelease -PandrocRequireSigning=1`）。
 5. 打 tag 并推送：`git tag -a vX.Y.Z -m "Androc X.Y.Z"`（或轻量 tag）→ `git push origin vX.Y.Z`，
@@ -220,7 +237,7 @@ CI 上传的 debug artifacts 只保留 1 天并在新构建前清理旧 artifact
 | 缺口 | 现状 | 下一步 |
 |---|---|---|
 | **16 KB 页设备** | 真机只在 4 KB 页（PKB110）验证；`jniLibs` 与 android rootfs 的 ELF 只做静态检查 | 用 16 KB 页 Android 15/16 真机跑完整启动、终端、`assembleDebug`；保留 `ANDROC_16KB_STRICT=1` 的 CI 检查 |
-| **android 包体积/首次解压** | 按需下载约 515 MB、解压约 1.0 GB；安装耗时取决于存储与网络 | 已改为按需安装并提示空间；后续可考虑更细粒度工具层 |
+| **android 包体积/首次解压** | 按需下载约 324 MB、解压约 580 MB；Android 覆盖层复用 OC rootfs，不再重复携带 node/python/git | 已精简并拆分 `oc-extra`；安装耗时取决于存储与网络 |
 | **opencode 2.6.7 fff 文件索引死锁** | 旧内核真机（Kirin 960 / 内核 4.9 实测）上，首个 `/api/location` 触发 fff（Rust `@ff-labs/fff-bin-android-arm64`）加载后整个服务无响应，App 卡在「正在启动本机 OpenCode」；`buildEnv` 固定 `OPENCODE_DISABLE_FFF=1` 规避（代价：文件搜索不走 fff 索引） | 跟踪上游修复后去掉该开关；复现看 `TMPDIR` 里是否解出 `.bun-*-917c5c40818aad5c.so` |
 
 ## 8. 报错对照

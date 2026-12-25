@@ -48,13 +48,29 @@ internal fun fmtBytes(bytes: Long): String {
     }
 }
 
+internal fun fmtSpeed(bytesPerSec: Long): String {
+    if (bytesPerSec <= 0L) return "0 B/s"
+    return fmtBytes(bytesPerSec) + "/s"
+}
+
+internal fun fmtEta(remainingBytes: Long, speed: Long): String {
+    if (speed <= 0L || remainingBytes <= 0L) return ""
+    val sec = remainingBytes / speed
+    return when {
+        sec >= 3600 -> "剩余约 ${sec / 3600} 小时 ${(sec % 3600) / 60} 分"
+        sec >= 60 -> "剩余约 ${sec / 60} 分 ${sec % 60} 秒"
+        else -> "剩余约 ${sec} 秒"
+    }
+}
+
 internal fun componentSummaryText(c: ComponentStatus?): String {
     if (c == null) return "未接入"
     return when {
         c.installed -> "已安装" + if (c.version.isNotBlank()) " · v${c.version}" else ""
         c.phase == "downloading" -> {
             val pct = if (c.totalBytes > 0) ((c.doneBytes * 100) / c.totalBytes).coerceIn(0, 100) else 0
-            "下载中 $pct% · ${fmtBytes(c.doneBytes)} / ${fmtBytes(c.totalBytes)}"
+            val speed = if (c.speedBytes > 0) " · ${fmtSpeed(c.speedBytes)}" else ""
+            "下载中 $pct% · ${fmtBytes(c.doneBytes)} / ${fmtBytes(c.totalBytes)}$speed"
         }
         componentBusy(c) -> c.message.ifBlank { "正在处理…" }
         c.phase == "failed" -> "安装失败：${c.error ?: "未知错误"}"
@@ -62,16 +78,21 @@ internal fun componentSummaryText(c: ComponentStatus?): String {
     }
 }
 
-/** 下载/校验/解压进度块：下载中显示进度条+字节数，其余阶段显示转圈+状态文案。 */
+/** 下载/校验/解压进度块：显示进度条、速度、已下载/总大小与剩余时间。 */
 @Composable
 internal fun ComponentProgressBlock(comp: ComponentStatus, modifier: Modifier = Modifier) {
     val colors = MiuixTheme.colorScheme
     val type = MiuixTheme.textStyles
+    val downloading = comp.phase == "downloading"
+    val staged = (comp.phase == "verifying" || comp.phase == "extracting") && comp.phaseProgress >= 0
+    val frac = when {
+        downloading && comp.totalBytes > 0 ->
+            (comp.doneBytes.toFloat() / comp.totalBytes.toFloat()).coerceIn(0f, 1f)
+        staged -> comp.phaseProgress / 100f
+        else -> -1f
+    }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (comp.phase == "downloading") {
-            val frac = if (comp.totalBytes > 0) {
-                (comp.doneBytes.toFloat() / comp.totalBytes.toFloat()).coerceIn(0f, 1f)
-            } else 0f
+        if (frac >= 0f) {
             LinearProgressIndicator(
                 progress = frac,
                 modifier = Modifier.fillMaxWidth(),
@@ -83,16 +104,25 @@ internal fun ComponentProgressBlock(comp: ComponentStatus, modifier: Modifier = 
             )
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    comp.message.ifBlank { "正在下载…" },
+                    comp.message.ifBlank { if (downloading) "正在下载…" else "正在处理…" },
                     style = type.footnote2,
                     color = colors.onSurfaceSecondary,
                     modifier = Modifier.weight(1f),
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    "${fmtBytes(comp.doneBytes)} / ${fmtBytes(comp.totalBytes)} · ${(frac * 100).toInt()}%",
+                    if (downloading) fmtSpeed(comp.speedBytes) else "${(frac * 100).toInt()}%",
+                    style = type.footnote2,
+                    color = colors.primary,
+                )
+            }
+            if (downloading) {
+                val eta = fmtEta((comp.totalBytes - comp.doneBytes).coerceAtLeast(0L), comp.speedBytes)
+                Text(
+                    "${fmtBytes(comp.doneBytes)} / ${fmtBytes(comp.totalBytes)} · ${(frac * 100).toInt()}%" +
+                        if (eta.isNotBlank()) " · $eta" else "",
                     style = type.footnote2,
                     color = colors.onSurfaceSecondary,
                 )
@@ -233,6 +263,13 @@ fun ComponentsDialog(model: AppModel, onDismiss: () -> Unit) {
                                 color = colors.error,
                             )
                         }
+                        if (c.id == "oc" && model.componentById("oc-extra")?.installed == true) {
+                            Text(
+                                "OC 扩展工具也会一并移除，之后可单独重新安装。",
+                                style = type.footnote1,
+                                color = colors.error,
+                            )
+                        }
                     }
                 },
                 dismissButton = {
@@ -267,7 +304,7 @@ private fun ComponentRow(
     val colors = MiuixTheme.colorScheme
     val type = MiuixTheme.textStyles
     val busy = componentBusy(comp)
-    val needsOc = comp.id == "android" && !ocInstalled && !comp.installed
+    val needsOc = (comp.id == "android" || comp.id == "oc-extra") && !ocInstalled && !comp.installed
     Column(
         Modifier
             .fillMaxWidth()

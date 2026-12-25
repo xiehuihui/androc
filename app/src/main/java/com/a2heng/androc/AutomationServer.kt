@@ -155,6 +155,8 @@ object AutomationServer {
                                             .put("phase", c.phase)
                                             .put("doneBytes", c.doneBytes)
                                             .put("totalBytes", c.totalBytes)
+                                            .put("speedBytes", c.speedBytes)
+                                            .put("phaseProgress", c.phaseProgress)
                                             .put("message", c.message)
                                             .put("error", c.error))
                                     }

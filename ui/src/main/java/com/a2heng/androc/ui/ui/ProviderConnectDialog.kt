@@ -1,6 +1,8 @@
 package com.a2heng.androc.ui.ui
 
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Scan
 
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
@@ -158,6 +161,7 @@ fun ProviderConnectDialog(model: AppModel, onDismiss: () -> Unit) {
 
     keyFor?.let { info ->
         var key by remember(info.id) { mutableStateOf("") }
+        var scanning by remember(info.id) { mutableStateOf(false) }
         AppDialog(
             onDismissRequest = { keyFor = null },
             title = { Text("${info.name} · API Key", style = MiuixTheme.textStyles.title3) },
@@ -193,6 +197,22 @@ fun ProviderConnectDialog(model: AppModel, onDismiss: () -> Unit) {
                         outputTransformation = androidx.compose.foundation.text.input.OutputTransformation {
                             if (length > 0) replace(0, length, "•".repeat(length))
                         },
+                        trailingIcon = {
+                            top.yukonga.miuix.kmp.basic.IconButton(
+                                onClick = { scanning = true },
+                                backgroundColor = MiuixTheme.colorScheme.primary.copy(alpha = 0.10f),
+                                cornerRadius = 10.dp,
+                                minHeight = 36.dp,
+                                minWidth = 36.dp,
+                            ) {
+                                top.yukonga.miuix.kmp.symbol.Symbol(
+                                    MiuixIcons.Symbol.Scan,
+                                    contentDescription = "扫描二维码录入 API Key",
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MiuixTheme.colorScheme.primary,
+                                )
+                            }
+                        },
                     )
                 }
             },
@@ -226,6 +246,19 @@ fun ProviderConnectDialog(model: AppModel, onDismiss: () -> Unit) {
                 }
             },
         )
+        if (scanning) {
+            QrScanDialog(
+                onDismiss = { scanning = false },
+                onResult = { value ->
+                    scanning = false
+                    key = value.trim()
+                },
+                title = "扫描 API Key 二维码",
+                subtitle = "对准包含 API Key 的二维码",
+                footnote = "二维码只在设备上解析，识别后只填入输入框，不会自动提交。",
+                permissionError = "没有相机权限，可以改用手动输入 API Key",
+            )
+        }
     }
 
     oauth?.let { state ->

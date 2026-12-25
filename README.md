@@ -11,8 +11,9 @@ Androc 是 Android 上的 OpenCode 客户端与本机运行时。它把
 | 组件 | 获取方式 | 内容 |
 |---|---|---|
 | 基础 | 随 APK 安装 | UI：远程连接、聊天、文件、终端等客户端界面 |
-| **OpenCode 运行时** | 应用内下载（约 288 MB） | opencode 内核 + musl rootfs + oc-tools，本机运行 OpenCode |
-| **Android 编译环境** | 应用内下载（约 515 MB，需先装运行时） | JDK 21、SDK 37、Gradle 9.9.1、build-tools、android skills、离线缓存 |
+| **OpenCode 运行时** | 应用内下载（约 197 MB） | opencode 内核 + musl rootfs + 核心命令行工具层，本机运行 OpenCode |
+| **OC 扩展工具（可选）** | 应用内下载（约 18 MB，需先装运行时） | shellcheck、yq、git-lfs、htop、tmux、lsof、perl |
+| **Android 编译环境** | 应用内下载（约 324 MB，需先装运行时） | JDK 21、SDK 37、Gradle 9.9.1、build-tools 覆盖层（复用 OC rootfs）、离线缓存 |
 
 安装后可在登录页引导或「设置 → 本机组件」里按需下载、续传/取消、卸载组件。
 

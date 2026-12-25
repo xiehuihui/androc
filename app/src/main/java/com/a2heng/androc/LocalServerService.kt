@@ -25,16 +25,24 @@ class LocalServerService : Service() {
             return START_NOT_STICKY
         }
         startForeground(NID, notification())
+        // 同一个服务被重复 start（比如前台补发）时不要重开线程重置启动进度。
+        if (worker?.isAlive == true) return START_STICKY
+        // 已经在运行：无需重来一遍（避免把登录页的启动日志清空）。
+        if (LocalRuntime.running()) return START_STICKY
         // 原生启动会做 HTTP 健康检查：绝不能在主线程（NetworkOnMainThreadException）。
         // 服务已经是前台，可以在后台等待。
-        Thread({
+        worker = Thread({
             try {
+                AppLog.init(applicationContext)
+                RuntimeStartProgress.begin()
                 // 有 root 时，HOME 需要先把 "sdcard" bind mount 好再启动服务端：
                 // 选择器才能显示干净的 ~/sdcard/... 而不是带 ".." 的路径。
+                RuntimeStartProgress.log("挂载 sdcard 目录…")
                 LocalRuntime.ensureSdcardMount(applicationContext)
                 LocalRuntime.start(applicationContext, BuildConfig.SERVER_PORT)
             } catch (e: Exception) {
                 Log.w("OpenCodeLocal", "no se pudo arrancar el runtime: $e", e)
+                RuntimeStartProgress.fail("启动失败：${e.message ?: e.javaClass.simpleName}")
                 Handler(Looper.getMainLooper()).post {
                     (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager?)
                         ?.notify(
@@ -50,7 +58,7 @@ class LocalServerService : Service() {
                     stopSelf()
                 }
             }
-        }, "local-runtime-start").start()
+        }, "local-runtime-start").also { it.start() }
         return START_STICKY
     }
 
@@ -100,6 +108,9 @@ class LocalServerService : Service() {
         private const val CHANNEL = "local_runtime"
         private const val NID = 2201
         private const val TAG = "OpenCodeLocal"
+
+        @Volatile
+        private var worker: Thread? = null
 
         /** 后台被系统拒绝启动时记下来，等 Activity 回到前台再补一次。 */
         @Volatile

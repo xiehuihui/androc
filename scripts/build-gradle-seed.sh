@@ -40,7 +40,7 @@ echo "[2/3] pack modules-2"
 mkdir -p "$WORK/pack/.gradle/caches"
 cp -a "$WORK/caches/modules-2" "$WORK/pack/.gradle/caches/"
 mkdir -p "$(dirname "$OUT")"
-tar --zstd -cf "$OUT" -C "$WORK/pack" .gradle
+tar -cf - -C "$WORK/pack" .gradle | zstd -19 -T0 -q -o "$OUT"
 ls -lh "$OUT"
 
 echo "[3/3] self-check: extract + offline build"

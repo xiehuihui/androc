@@ -32,6 +32,7 @@ import com.a2heng.androc.ui.data.AppBuild
 import com.a2heng.androc.ui.data.LocalGitHost
 import com.a2heng.androc.ui.data.LocalRuntimeHost
 import com.a2heng.androc.ui.data.LocalRuntimeLauncher
+import com.a2heng.androc.ui.data.LocalStartStatus
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
@@ -247,22 +248,68 @@ class MobileFrontendActivity : AppCompatActivity() {
                 override val version: String
                     get() = BuildConfig.OPENCODE_VERSION
 
-                override fun start(onReady: (url: String, password: String) -> Unit, onError: (String) -> Unit) {
+                override fun start(
+                    onReady: (url: String, password: String) -> Unit,
+                    onError: (String) -> Unit,
+                    onProgress: (LocalStartStatus) -> Unit,
+                ) {
                     Thread({
-                        LocalServerService.start(this@MobileFrontendActivity)
-                        val deadline = System.currentTimeMillis() + HEALTH_TIMEOUT_MS
-                        while (System.currentTimeMillis() < deadline) {
+                        val ctx = applicationContext
+                        val listener: () -> Unit = {
+                            val snap = RuntimeStartProgress.snapshot()
+                            onProgress(LocalStartStatus(snap.stage, snap.progress, snap.logs))
+                        }
+                        listener()
+                        RuntimeStartProgress.addListener(listener)
+                        try {
                             // 启动时若还在后台被系统拒绝，回到前台后这里会补发
-                            LocalServerService.resumePending(this@MobileFrontendActivity)
-                            if (probe()) {
-                                onReady(URL, LocalRuntime.serverPassword(this@MobileFrontendActivity))
-                                return@Thread
+                            if (!LocalServerService.start(this@MobileFrontendActivity)) {
+                                RuntimeStartProgress.log("前台服务启动被系统延后，回到前台后会重试…")
                             }
-                            try {
-                                Thread.sleep(600)
-                            } catch (_: InterruptedException) {
-                                return@Thread
+                            val beginAt = System.currentTimeMillis()
+                            val deadline = beginAt + HEALTH_TIMEOUT_MS
+                            var ready = false
+                            while (System.currentTimeMillis() < deadline) {
+                                LocalServerService.resumePending(this@MobileFrontendActivity)
+                                if (probe()) {
+                                    ready = true
+                                    break
+                                }
+                                val elapsed = ((System.currentTimeMillis() - beginAt) / 1000).toInt()
+                                RuntimeStartProgress.status(
+                                    "等待 OpenCode 响应…（已等待 ${elapsed}s）",
+                                    (60 + elapsed * 30 / 25).coerceAtMost(88),
+                                )
+                                try {
+                                    Thread.sleep(600)
+                                } catch (_: InterruptedException) {
+                                    return@Thread
+                                }
                             }
+                            val elapsed = ((System.currentTimeMillis() - beginAt) / 1000).toInt()
+                            if (ready) {
+                                RuntimeStartProgress.stage("OpenCode 已就绪（耗时 ${elapsed}s）", 90)
+                                RuntimeStartProgress.log("健康检查通过：$URL/api/info")
+                                try {
+                                    ToolchainCheck.verify(ctx)
+                                } catch (t: Throwable) {
+                                    RuntimeStartProgress.log(
+                                        "Android 编译环境自检异常：${t.message ?: t.javaClass.simpleName}",
+                                    )
+                                }
+                                RuntimeStartProgress.finish("全部就绪")
+                            } else {
+                                RuntimeStartProgress.log(
+                                    "${HEALTH_TIMEOUT_MS / 1000}s 内健康检查未通过，继续尝试连接…",
+                                )
+                                RuntimeStartProgress.finish("服务响应较慢，继续连接…")
+                            }
+                        } catch (t: Throwable) {
+                            RuntimeStartProgress.fail("启动失败：${t.message ?: t.javaClass.simpleName}")
+                            onError(t.message ?: t.javaClass.simpleName)
+                            return@Thread
+                        } finally {
+                            RuntimeStartProgress.removeListener(listener)
                         }
                         // 健康检查可能比 OkHttp 严格；到时间也让 connect 试一次，
                         // 避免第一次点“本机”一直空等。

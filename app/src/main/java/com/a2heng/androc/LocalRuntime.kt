@@ -327,8 +327,12 @@ object LocalRuntime {
     @Throws(IOException::class)
     fun start(ctx: Context, port: Int): Boolean {
         synchronized(LOCK) {
-            if (process?.isAlive == true) return true
+            if (process?.isAlive == true) {
+                RuntimeStartProgress.log("OpenCode 进程已在运行")
+                return true
+            }
             val app = ctx.applicationContext
+            RuntimeStartProgress.stage("检查运行时文件…", 5)
             AppLog.init(app)
             cleanManagedGit(app)
             pruneTransientCaches(app)
@@ -340,6 +344,7 @@ object LocalRuntime {
             // 没有 Termux/bionic，也没有兜底。
             if (!prootAvailable(app)) throw IOException("faltan binarios del runtime proot")
             if (MuslRootfs.dir(app) == null) throw IOException("Android 插件（musl rootfs）未安装")
+            RuntimeStartProgress.log("proot 可用，rootfs 已就绪")
             val ok = startProot(app, port)
             if (ok) Log.i(TAG, "runtime proot iniciado en 127.0.0.1:$port")
             return ok
@@ -355,6 +360,7 @@ object LocalRuntime {
         val prootTmp = File(tmp, "proot")
         val lib = File(home, "lib")
         val etc = File(home, ".oc-etc")
+        RuntimeStartProgress.stage("准备配置文件与工具层…", 10)
         mkdirs(home)
         mkdirs(config)
         mkdirs(tmp)
@@ -375,13 +381,16 @@ object LocalRuntime {
         NativeRuntimeConfig.write(nativeConfigDir, config, agentShell)
         prepareNetworkOverrides(app, home, etc)
 
+        RuntimeStartProgress.stage("查找 opencode 内核与 rootfs…", 20)
         val bin = runtimeBinary(app) ?: RuntimeAssets.binary(app)
             ?: throw IOException("OpenCode 运行时尚未安装，请先在应用内下载")
         val rootfs = MuslRootfs.dir(app) ?: throw IOException("OpenCode 运行时尚未安装，请先在应用内下载")
+        RuntimeStartProgress.stage("准备 Linux 环境（rootfs）…", 30)
         prepareExtendedRootfs(app, rootfs, home)
         val proot = File(nd, "libproot.so")
         val loader = File(nd, "libproot_loader.so")
 
+        RuntimeStartProgress.stage("组装 proot 运行环境…", 45)
         val env = buildEnv(app, home, tmp, etc, lib, nd, loader, prootTmp)
         env["PWD"] = home.absolutePath
         env["SHELL"] = agentShell
@@ -400,6 +409,8 @@ object LocalRuntime {
         pb.redirectErrorStream(true)
         pb.environment().clear()
         pb.environment().putAll(env)
+        RuntimeStartProgress.stage("启动 OpenCode 服务…", 55)
+        RuntimeStartProgress.log("启动 opencode serve --hostname 127.0.0.1 --port $port")
         spawn(pb, bin.absolutePath)
         return true
     }
@@ -565,6 +576,7 @@ object LocalRuntime {
                     while (line != null) {
                         Log.i(TAG, line)
                         AppLog.line("opencode", line)
+                        if (RuntimeStartProgress.isCapturing()) RuntimeStartProgress.log(line)
                         line = r.readLine()
                     }
                 }
@@ -705,6 +717,7 @@ object LocalRuntime {
         bindPath(cmd, "/system", "/system")
         bindPath(cmd, File(etc, "hosts").absolutePath, "/etc/hosts")
         bindPath(cmd, File(etc, "resolv.conf").absolutePath, "/etc/resolv.conf")
+        AndroidAssets.appendOverlayBinds(app, rootfs, cmd)
         cmd.add("-w")
         cmd.add(sandboxCwd ?: home.absolutePath)
         return cmd
@@ -786,6 +799,13 @@ object LocalRuntime {
             RuntimeAssets.ensureTools(app, rootfs)
         } catch (e: Exception) {
             Log.w(TAG, "tools layer: " + e.message)
+        }
+        // oc-tools 里的 env.sh 只有基础 PATH；Android 覆盖层挂载后要恢复 Android/JDK/Gradle 环境。
+        if (AndroidAssets.overlayRootfs(app) != null) {
+            AndroidAssets.prepareOverlay(app, rootfs)
+        } else if (AndroidAssets.legacyRootfs(app)?.absolutePath == rootfs.absolutePath) {
+            // 旧格式整包 Android rootfs：仍直接写进它自己的 rootfs。
+            AndroidAssets.ensureEnv(rootfs)
         }
         ensureGuestUser(rootfs, home)
         ensureToolsPath(rootfs)

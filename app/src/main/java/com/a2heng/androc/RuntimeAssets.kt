@@ -11,6 +11,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.nio.file.DirectoryStream
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -34,6 +35,19 @@ internal object RuntimeAssets {
     const val TOOLS_ARCHIVE = "oc-tools.tar.zst"
     const val TOOLS_MARKER = ".androc-oc-tools-v1"
 
+    /** 可选扩展工具层（shellcheck/yq/git-lfs/htop/tmux/lsof/perl），按需安装。 */
+    const val EXTRA_ARCHIVE = "oc-extra.tar.zst"
+    const val EXTRA_MARKER = ".androc-oc-extra-v1"
+    private const val EXTRA_LIST = ".androc-oc-extra-files.txt"
+
+    /** OC 运行时基础环境（不含 Android SDK/JDK/Gradle）。 */
+    const val BASE_ENV_SH = """# Androc OC 运行时统一环境（Alpine musl / proot）
+# 基础工具全部在标准路径下；不要在这里加入 Android SDK/JDK。
+export PATH=/opt/androc/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PAGER=less
+umask 022
+"""
+
     /** 同一进程里可能同时有多个启动/安装请求；解压必须串行，否则会互相删掉半成品。 */
     private val LOCK = Any()
 
@@ -42,6 +56,15 @@ internal object RuntimeAssets {
     private fun markerFile(ctx: Context): File = File(coreDir(ctx), MARKER)
 
     private fun toolsArchiveFile(ctx: Context): File = File(coreDir(ctx), TOOLS_ARCHIVE)
+
+    private fun extraArchiveFile(ctx: Context): File = File(coreDir(ctx), EXTRA_ARCHIVE)
+
+    /** 可选扩展工具层是否已解压到当前 rootfs。 */
+    @JvmStatic
+    fun extraReady(ctx: Context): Boolean {
+        val fs = rootfs(ctx) ?: return false
+        return File(fs, EXTRA_MARKER).isFile
+    }
 
     /** 已解压的 rootfs，或 null。 */
     @JvmStatic
@@ -78,8 +101,9 @@ internal object RuntimeAssets {
      * 设可执行位并原子改名。
      */
     @JvmStatic
+    @JvmOverloads
     @Throws(IOException::class)
-    fun installBinary(ctx: Context, archive: File): File {
+    fun installBinary(ctx: Context, archive: File, onProgress: ((Long, Long) -> Unit)? = null): File {
         synchronized(LOCK) {
             val binDir = File(coreDir(ctx), "bin")
             if (!binDir.isDirectory && !binDir.mkdirs() && !binDir.isDirectory) {
@@ -88,7 +112,7 @@ internal object RuntimeAssets {
             val out = File(binDir, "opencode")
             val tmp = File(binDir, "opencode.tmp")
             try {
-                BufferedInputStream(FileInputStream(archive), 1 shl 18).use { raw ->
+                progressStream(archive, onProgress).use { raw ->
                     ZstdCompressorInputStream(raw).use { dec ->
                         BufferedOutputStream(FileOutputStream(tmp), 1 shl 18).use { os ->
                             val buf = ByteArray(1 shl 18)
@@ -118,8 +142,13 @@ internal object RuntimeAssets {
 
     /** 解压 runtime rootfs（tar.zst），写 marker。 */
     @JvmStatic
+    @JvmOverloads
     @Throws(IOException::class)
-    fun installRootfs(ctx: Context, archive: File): File {
+    fun installRootfs(
+        ctx: Context,
+        archive: File,
+        onProgress: ((Long, Long) -> Unit)? = null,
+    ): File {
         synchronized(LOCK) {
             val root = coreDir(ctx)
             val fs = File(root, "rootfs")
@@ -130,7 +159,7 @@ internal object RuntimeAssets {
                 throw IOException("cannot create $root")
             }
             try {
-                extractArchive(archive, root)
+                extractArchive(archive, root, onProgress = onProgress)
                 if (!fs.isDirectory) throw IOException("rootfs 解压后缺失")
                 marker.createNewFile()
                 return fs
@@ -156,7 +185,11 @@ internal object RuntimeAssets {
     @JvmStatic
     @JvmOverloads
     @Throws(IOException::class)
-    fun ensureTools(ctx: Context, fs: File? = rootfs(ctx)) {
+    fun ensureTools(
+        ctx: Context,
+        fs: File? = rootfs(ctx),
+        onProgress: ((Long, Long) -> Unit)? = null,
+    ) {
         if (fs == null || !fs.isDirectory) return
         val marker = File(fs, TOOLS_MARKER)
         if (marker.isFile) return
@@ -169,7 +202,7 @@ internal object RuntimeAssets {
             if (marker.isFile) return
             try {
                 Log.i(TAG, "extracting oc tools: ${archive.name}")
-                extractArchive(archive, fs)
+                extractArchive(archive, fs, onProgress = onProgress)
             } catch (e: IOException) {
                 Log.w(TAG, "oc tools layer failed: ${e.message}")
                 throw e
@@ -178,20 +211,148 @@ internal object RuntimeAssets {
         }
     }
 
-    /** 解压 tar.zst 归档到 dest。 */
+    /** 保存可选扩展工具归档。 */
     @JvmStatic
+    fun storeExtraArchive(ctx: Context, archive: File) {
+        val dest = extraArchiveFile(ctx)
+        dest.parentFile?.mkdirs()
+        archive.copyTo(dest, overwrite = true)
+    }
+
+    /** 把可选扩展工具层解压到当前 rootfs，并记录文件清单供卸载使用。 */
+    @JvmStatic
+    @JvmOverloads
     @Throws(IOException::class)
-    fun extractArchive(archive: File, dest: File) {
-        BufferedInputStream(FileInputStream(archive), 1 shl 18).use { raw ->
+    fun ensureExtra(
+        ctx: Context,
+        fs: File? = rootfs(ctx),
+        onProgress: ((Long, Long) -> Unit)? = null,
+    ) {
+        if (fs == null || !fs.isDirectory) return
+        val marker = File(fs, EXTRA_MARKER)
+        if (marker.isFile) return
+        val archive = extraArchiveFile(ctx)
+        if (!archive.isFile) throw IOException("缺少扩展工具归档")
+        synchronized(LOCK) {
+            if (marker.isFile) return
+            val entries = ArrayList<String>()
+            extractArchive(archive, fs, entries, onProgress)
+            try {
+                File(fs, EXTRA_LIST).writeText(entries.joinToString("\n"), Charsets.UTF_8)
+            } catch (_: IOException) {
+            }
+            marker.createNewFile()
+            // 解压成功后不再需要归档本体，只保留文件清单用于卸载。
+            extraArchiveFile(ctx).delete()
+        }
+    }
+
+    /** 工具层已解压进 rootfs 后可删除归档本体，回收几十 MB 空间。 */
+    @JvmStatic
+    fun dropToolsArchive(ctx: Context) {
+        try {
+            toolsArchiveFile(ctx).delete()
+        } catch (_: Exception) {
+        }
+    }
+
+    /** 卸载可选扩展工具：只删除安装时记录的文件，不动 OC 基础 rootfs。 */
+    @JvmStatic
+    fun uninstallExtra(ctx: Context) {
+        synchronized(LOCK) {
+            val fs = rootfs(ctx)
+            if (fs != null && fs.isDirectory) {
+                val list = File(fs, EXTRA_LIST)
+                if (list.isFile) {
+                    try {
+                        for (rel in list.readLines(Charsets.UTF_8)) {
+                            if (rel.isBlank() || rel.contains("..")) continue
+                            val target = File(fs, rel)
+                            Files.deleteIfExists(target.toPath())
+                        }
+                    } catch (_: IOException) {
+                    }
+                }
+                File(fs, EXTRA_MARKER).delete()
+                list.delete()
+            }
+            extraArchiveFile(ctx).delete()
+        }
+    }
+
+    /** 把当前 rootfs 的 /opt/androc/env.sh 恢复为 OC 基础环境（卸载 Android 环境后调用）。 */
+    @JvmStatic
+    fun restoreBaseEnv(ctx: Context) {
+        val fs = rootfs(ctx) ?: return
+        try {
+            val env = File(fs, "opt/androc/env.sh")
+            env.parentFile?.mkdirs()
+            env.writeText(BASE_ENV_SH, Charsets.UTF_8)
+            env.setExecutable(true, false)
+            env.setReadable(true, false)
+        } catch (_: IOException) {
+        }
+    }
+
+    /** 解压 tar.zst 归档到 dest；onProgress 回调 (已读压缩字节, 压缩包总字节)。 */
+    @JvmStatic
+    @JvmOverloads
+    @Throws(IOException::class)
+    fun extractArchive(
+        archive: File,
+        dest: File,
+        entryList: MutableList<String>? = null,
+        onProgress: ((Long, Long) -> Unit)? = null,
+    ) {
+        progressStream(archive, onProgress).use { raw ->
             ZstdCompressorInputStream(raw).use { dec ->
-                TarArchiveInputStream(dec).use { tar -> extract(tar, dest) }
+                TarArchiveInputStream(dec).use { tar -> extract(tar, dest, entryList) }
             }
         }
     }
 
+    private fun progressStream(archive: File, cb: ((Long, Long) -> Unit)?): InputStream {
+        val raw = BufferedInputStream(FileInputStream(archive), 1 shl 18)
+        if (cb == null) return raw
+        return ProgressInputStream(raw, archive.length(), cb)
+    }
+
+    /** 统计已读字节（压缩包消费进度），用于解压/校验进度条。 */
+    private class ProgressInputStream(
+        private val inner: InputStream,
+        private val total: Long,
+        private val cb: (Long, Long) -> Unit,
+    ) : InputStream() {
+        private var count = 0L
+        private var lastAt = 0L
+
+        override fun read(): Int {
+            val b = inner.read()
+            if (b >= 0) bump(1L)
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val n = inner.read(b, off, len)
+            if (n > 0) bump(n.toLong())
+            return n
+        }
+
+        private fun bump(d: Long) {
+            count += d
+            val now = System.currentTimeMillis()
+            if (now - lastAt >= 150L || count >= total) {
+                lastAt = now
+                cb(count, total)
+            }
+        }
+
+        override fun close() = inner.close()
+    }
+
     @JvmStatic
     @Throws(IOException::class)
-    fun extract(tar: TarArchiveInputStream, dest: File) {
+    fun extract(tar: TarArchiveInputStream, dest: File, entryList: MutableList<String>? = null) {
         // 一次解压要处理上万个条目：整包共用一块读缓冲，路径校验走纯字符串，
         // 不再对每个条目做 File.canonicalPath（逐级 realpath）。旧机上这两项都是
         // 可观的系统调用/GC 开销。
@@ -206,6 +367,7 @@ internal object RuntimeAssets {
                 continue
             }
             val out = File(dest, rel)
+            if (entryList != null && !e.isDirectory) entryList.add(rel)
             when {
                 e.isDirectory -> {
                     if (!out.isDirectory && !out.mkdirs() && !out.isDirectory) {

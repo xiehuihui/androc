@@ -8,11 +8,23 @@ package com.a2heng.androc.ui.data
  * RuntimeConnection the remote path uses. 统一 APK 默认不带运行时，组件按需下载安装；
  * 宿主未接 ComponentHost 时界面只显示提示。
  */
+/** 本机运行时启动阶段的进度快照：阶段标题、0..100 进度、最近日志行。 */
+data class LocalStartStatus(
+    val stage: String = "",
+    val progress: Int = -1,
+    val logs: List<String> = emptyList(),
+    val done: Boolean = false,
+)
+
 interface LocalRuntimeLauncher {
     val installed: Boolean
     val version: String?
 
-    fun start(onReady: (url: String, password: String) -> Unit, onError: (String) -> Unit)
+    fun start(
+        onReady: (url: String, password: String) -> Unit,
+        onError: (String) -> Unit,
+        onProgress: (LocalStartStatus) -> Unit = {},
+    )
 
     fun stop() {}
 }
@@ -34,6 +46,10 @@ data class ComponentStatus(
     val totalBytes: Long,
     val message: String,
     val error: String?,
+    /** 当前下载速度（字节/秒）；非下载阶段或刚起步时为 0。 */
+    val speedBytes: Long = 0L,
+    /** 当前阶段（校验/解压）进度 0..100，未知为 -1。 */
+    val phaseProgress: Int = -1,
 )
 
 /** 组件安装/卸载/下载进度。实现方负责线程安全，回调可能来自任意线程。 */
