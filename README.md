@@ -4,23 +4,23 @@ Androc 是 Android 上的 OpenCode 客户端与本机运行时。它把
 [OpenCode](https://github.com/anomalyco/opencode) 跑在手机里的 proot + Alpine musl
 沙箱中，不依赖 Termux。
 
-## 三个发行版
+## 单一 APK + 按需组件
 
-| 发行版 | applicationId 后缀 | 内容 | 用途 |
-|---|---|---|---|
-| **ui** | `.ui` | 只有 UI | 远程客户端：连接电脑或远程 opencode |
-| **oc** | （无） | UI + musl runtime + OpenCode | 本机开箱即用 |
-| **apk** | `.apk` | oc + Android 工具链 | 本机 OpenCode + Android 构建/调试 |
+0.9.7 起只发布一个轻量统一 APK（约 14 MB，`com.a2heng.androc`）：
 
-三个发行版可并存安装；组合关系固定，不复制 UI 或运行时实现。
+| 组件 | 获取方式 | 内容 |
+|---|---|---|
+| 基础 | 随 APK 安装 | UI：远程连接、聊天、文件、终端等客户端界面 |
+| **OpenCode 运行时** | 应用内下载（约 288 MB） | opencode 内核 + musl rootfs + oc-tools，本机运行 OpenCode |
+| **Android 编译环境** | 应用内下载（约 515 MB，需先装运行时） | JDK 21、SDK 37、Gradle 9.9.1、build-tools、android skills、离线缓存 |
+
+安装后可在登录页引导或「设置 → 本机组件」里按需下载、续传/取消、卸载组件。
 
 ## 构建
 
 ```sh
-python3 scripts/fetch-opencode.py
-python3 scripts/fetch-runtime.py
-python3 scripts/fetch-android-pack.py
-./gradlew :app:assembleUiDebug :app:assembleOcDebug :app:assembleApkDebug
+./gradlew :app:assembleDebug
+./gradlew :app:assembleRelease -PandrocRequireSigning=1
 ```
 
 发布与真机步骤见 [`docs/development.md`](docs/development.md)。
@@ -29,20 +29,20 @@ python3 scripts/fetch-android-pack.py
 
 ```text
 files/
-├─ home/                    # $HOME
-├─ runtime-core/rootfs/     # oc/apk 内置运行时
-├─ packs/android/builtin/   # apk 内置 Android 工具链（skills + rootfs）
-└─ logs/
+├─ home/                    # $HOME（用户数据，组件卸载不删除）
+├─ runtime-core/            # 按需安装的 OpenCode 运行时（rootfs + 内核 + oc-tools 归档）
+├─ packs/android/builtin/   # 按需安装的 Android 编译环境（skills + rootfs）
+└─ packs/cache/             # 组件下载缓存（支持断点续传）
 ```
 
-完整路径、rootfs 优先级与内置包规范见 [`docs/runtime.md`](docs/runtime.md)。
+完整路径、rootfs 优先级与组件包规范见 [`docs/runtime.md`](docs/runtime.md)。
 
 ## 文档
 
 | 文档 | 内容 |
 |---|---|
 | [`docs/design.md`](docs/design.md) | 设计信条/架构/启动链路、UI/UX 视觉规范与行为不变量 |
-| [`docs/runtime.md`](docs/runtime.md) | 发行版、运行时/rootfs、内置包、路径挂载、工具链、存储边界 |
+| [`docs/runtime.md`](docs/runtime.md) | 单一 APK、按需组件、运行时/rootfs、路径挂载、工具链、存储边界 |
 | [`docs/client.md`](docs/client.md) | 连接管理、SSE/保活、模型/Provider/Go 额度、OpenCode API 覆盖 |
 | [`docs/development.md`](docs/development.md) | 构建脚本、调试/自动化 API、验收、发布、报错、已知缺口 |
 | [`docs/integration.md`](docs/integration.md) | 外部接入、官方 App、API、Console、配对与安全 |

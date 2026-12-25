@@ -2,8 +2,8 @@ plugins {
     id 'com.android.application'
 }
 
-// The bundled opencode version has one source of truth: opencode.version.
-// Release CI refuses to build when this is older than the latest upstream tag.
+// The opencode version pinned in the optional OC runtime pack has one source
+// of truth: opencode.version. Packs are published separately from the APK.
 def opencodeVersion = rootProject.file("opencode.version").text.trim()
 if (!opencodeVersion) {
     throw new GradleException("opencode.version is empty")
@@ -12,9 +12,9 @@ if (!opencodeVersion) {
 // CI passes -PandrocVersionName / -PandrocVersionCode / -PandrocRequireSigning.
 // The old -Padia* names are still accepted so an existing release job keeps working.
 def androcVersionCode = (findProperty("androcVersionCode")
-        ?: findProperty("adiaVersionCode") ?: "27").toInteger()
+        ?: findProperty("adiaVersionCode") ?: "28").toInteger()
 def androcVersionName = findProperty("androcVersionName")
-        ?: findProperty("adiaVersionName") ?: "0.9.6-androc"
+        ?: findProperty("adiaVersionName") ?: "0.9.7-androc"
 def androcRequireSigning = (findProperty("androcRequireSigning")
         ?: findProperty("adiaRequireSigning")) == "1"
 
@@ -30,8 +30,7 @@ android {
         versionCode androcVersionCode
         versionName androcVersionName
         buildConfigField "int", "SERVER_PORT", "4096"
-        // Version del binario empaquetado en jniLibs. Fuente unica:
-        // opencode.version (lo verifica scripts/check-opencode-latest.py).
+        // opencode 内核版本（随按需下载的 OC 组件发布，来源 opencode.version）。
         buildConfigField "String", "OPENCODE_VERSION", "\"${opencodeVersion}\""
         // Un solo runtime: proot. No hay buildConfigField de modo.
         // UI por defecto: mobile = frontend Compose embebido (:ui);
@@ -88,25 +87,6 @@ android {
         buildConfig true
     }
 
-    // Distribution flavors: three products.
-    //   ui  = UI only, remote connections only
-    //   oc  = UI + bundled OpenCode runtime/assets
-    //   apk = oc + bundled Android tools (JDK/SDK/Gradle/adb/aapt2 + skills)
-    flavorDimensions "distribution"
-    productFlavors {
-        ui {
-            dimension "distribution"
-            applicationIdSuffix (findProperty("androcUiSuffix") ?: ".ui").toString()
-        }
-        oc {
-            dimension "distribution"
-        }
-        apk {
-            dimension "distribution"
-            applicationIdSuffix (findProperty("androcApkSuffix") ?: ".apk").toString()
-        }
-    }
-
     buildTypes {
         release {
             minifyEnabled true
@@ -119,7 +99,6 @@ android {
         // Se firma con la clave de release.
         beta {
             initWith release
-            matchingFallbacks = ['release']
             applicationIdSuffix ".beta"
             versionNameSuffix "-beta"
             buildConfigField "int", "SERVER_PORT", "4098"
@@ -145,17 +124,9 @@ android {
         }
     }
 
-    // 大型内置包已是 xz/tar.xz，APK 不要再二次压缩。
+    // 扩展包按需下载，不再打进 APK；保留规则以兼容本地调试资源。
     androidResources {
         noCompress += ['tar.xz', 'xz', 'tar.zst', 'zst']
-    }
-
-    // apk 复用 oc 的运行时资产和 so，只额外叠加 Android 工具链资产。
-    sourceSets {
-        apk {
-            assets.srcDirs += ['src/oc/assets']
-            jniLibs.srcDirs += ['src/oc/jniLibs']
-        }
     }
 
     androidComponents {

@@ -41,10 +41,10 @@ if [[ "$SERIAL" == *:* ]]; then
 fi
 
 if (( BUILD )); then
-  ./gradlew :app:assembleUiDebug --console=plain
+  ./gradlew :app:assembleDebug --console=plain
 fi
 
-APK=app/build/outputs/apk/ui/debug/app-ui-debug.apk
+APK=app/build/outputs/apk/debug/app-debug.apk
 if [[ ! -f "$APK" ]]; then
   echo "找不到 $APK，先不带 --no-build 跑一次" >&2
   exit 1
@@ -55,5 +55,5 @@ echo "已安装到 $SERIAL"
 
 if (( LAUNCH )); then
   adb -s "$SERIAL" shell am start -n \
-    com.a2heng.androc.ui.debug/com.a2heng.androc.MobileFrontendActivity
+    com.a2heng.androc.debug/com.a2heng.androc.MobileFrontendActivity
 fi

@@ -723,6 +723,52 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var updateProgress by mutableStateOf(0)
         private set
 
+    // ---- 本机扩展组件（OpenCode 运行时 / Android 编译环境） -------------------
+    var components by mutableStateOf<List<ComponentStatus>>(emptyList())
+        private set
+    private val componentMainHandler = Handler(Looper.getMainLooper())
+    private var componentListener: (() -> Unit)? = null
+
+    /** 绑定宿主组件回调并刷新一次状态。可重复调用。 */
+    fun refreshComponents() {
+        val host = LocalRuntimeHost.components ?: return
+        if (componentListener == null) {
+            val l: () -> Unit = { refreshComponentsAsync() }
+            componentListener = l
+            host.addListener(l)
+        }
+        refreshComponentsAsync()
+    }
+
+    private fun refreshComponentsAsync() {
+        val host = LocalRuntimeHost.components ?: return
+        val list = try {
+            host.components()
+        } catch (_: Exception) {
+            return
+        }
+        componentMainHandler.post { components = list }
+    }
+
+    fun componentById(id: String): ComponentStatus? = components.firstOrNull { it.id == id }
+
+    fun installComponent(id: String) {
+        LocalRuntimeHost.components?.install(id)
+        refreshComponentsAsync()
+    }
+
+    fun cancelComponent(id: String) {
+        LocalRuntimeHost.components?.cancel(id)
+        refreshComponentsAsync()
+    }
+
+    fun uninstallComponent(id: String) {
+        LocalRuntimeHost.components?.uninstall(id)
+        refreshComponentsAsync()
+    }
+
+    fun componentMetered(): Boolean = LocalRuntimeHost.components?.isMetered() ?: false
+
     var client: OcClient? = null
         private set
 
@@ -2117,6 +2163,13 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         if (connecting) return
         val launcher = LocalRuntimeHost.launcher ?: run {
             connectionError = "当前版本没有本机模式"
+            autoConnecting = false
+            return
+        }
+        val ocInstalled = LocalRuntimeHost.components?.components()
+            ?.firstOrNull { it.id == "oc" }?.installed
+        if (ocInstalled == false) {
+            connectionError = "请先下载并安装 OpenCode 运行时"
             autoConnecting = false
             return
         }
@@ -6998,6 +7051,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        componentListener?.let { LocalRuntimeHost.components?.removeListener(it) }
+        componentListener = null
         localTerminalReader?.cancel()
         localTerminalReader = null
         runCatching { localTerminalProcess?.destroy() }

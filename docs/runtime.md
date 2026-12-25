@@ -4,17 +4,20 @@ Androc 只有一个运行时：**proot + Alpine musl rootfs**。所有目录都�
 `files/home` 就是 `$HOME`；proot 把 `$HOME` 按原绝对路径 bind 进 rootfs，宿主和沙箱里看到的是同一路径。
 Android 工具链在同一个 rootfs 内通过 `/opt/androc/env.sh` 使用。
 
-## 1. 三个发行版
+## 1. 单一 APK 与按需组件
 
-| 发行版 | applicationId 后缀 | APK 内容 | 体积（约） | 用途 |
-|---|---|---|---:|---|
-| `ui` | `.ui` | 只有 UI | 8 MB | 远程客户端：连接电脑/局域网/远程 opencode，不带 runtime |
-| `oc` | （无） | UI + OpenCode 二进制 + musl rootfs + oc-tools | 350 MB | 本机开箱即用，首次启动解压 rootfs |
-| `apk` | `.apk` | `oc` + Android 工具链（JDK 21、SDK 37、Gradle 9.9.1、静态 aarch64 build-tools、android skills） | 1 GB | 手机内直接编译 Android 项目 |
+0.9.7 起只发布**一个统一 APK**（`com.a2heng.androc`，debug `.debug`，beta `.beta`），
+基础包只含 UI（约 14 MB），不再有 `ui`/`oc`/`apk` 三个 flavor。用户在应用内按需下载扩展：
 
-组合关系固定：`ui` = UI；`oc` = UI + OC + Runtime；`apk` = UI + OC + Runtime + Android 编译环境。
-新增工具或环境层时先判断属于哪一层；三个 flavor 可并存安装，共用代码，数据目录按 applicationId 隔离。
-`applicationId` 为 `com.a2heng.androc`（debug `.debug`，beta `.beta`，ui/apk 再加 flavor 后缀）。
+| 组件 | 内容 | 下载 / 解压占用 | 用途 |
+|---|---|---:|---|
+| **oc**（OpenCode 运行时） | opencode 内核 + musl rootfs + oc-tools | 约 288 MB / 820 MB | 本机 OpenCode |
+| **android**（Android 编译环境） | android pack（JDK 21、SDK 37、Gradle 9.9.1、build-tools、android skills）+ gradle-deps + sdk-meta | 约 515 MB / 1.0 GB | 手机内编译 Android 项目，依赖 `oc` |
+
+组件由 `PackManager` 管理：`PackCatalog.kt` 固定镜像地址（fork Release `packs-1`）、大小和
+SHA-256；`PackDownloadService`（dataSync 前台服务 + 进度/取消通知）负责下载、校验、解压；
+已下载进度保存在 `packs/cache/<module>` 的 `.part`，支持 Range 续传与取消。新增组件或升级包时
+同步 `PackCatalog` / `packs.json`，不要把大包重新打进 APK。
 
 ## 2. `files/`、`$HOME` 与挂载
 
@@ -23,8 +26,11 @@ Android 工具链在同一个 rootfs 内通过 `/opt/androc/env.sh` 使用。
 | 路径 | 内容 / 作用 |
 |---|---|
 | `<files>/home` | `$HOME`，workspace、会话、配置、skills |
-| `<files>/runtime-core/rootfs/` | oc/apk 内置 runtime，只解压一次；marker `.installed-v2` |
-| `<files>/packs/android/builtin/` | apk 内置 Android 包：`skills/` + `rootfs/`；marker `.installed-v1` |
+| `<files>/runtime-core/rootfs/` | 按需安装的 OC runtime，只解压一次；marker `.installed-v2` |
+| `<files>/runtime-core/bin/opencode` | 按需安装的 opencode 内核（755） |
+| `<files>/runtime-core/oc-tools.tar.zst` | 已校验的 oc-tools 归档（供 Android rootfs 复用） |
+| `<files>/packs/cache/<module>/` | 组件下载缓存（`.part` / 完整包），安装后清理 |
+| `<files>/packs/android/builtin/` | 按需安装的 Android 编译环境：`skills/` + `rootfs/`；marker `.installed-v1` |
 | `<files>/packs/<id>/<ver>/` | 兼容旧安装的目录包 |
 | `<files>/logs/androc.log` | 应用与运行时日志，512 KB 轮转；`native-runtime.log` 为原生运行时日志 |
 | `<files>/lib/` | loader 库目录 |
@@ -49,10 +55,10 @@ Android 工具链在同一个 rootfs 内通过 `/opt/androc/env.sh` 使用。
 
 | 顺序 | 路径 | 来源 |
 |---:|---|---|
-| 1 | `<files>/packs/android/builtin/rootfs` | apk flavor 内置 Android 包 |
+| 1 | `<files>/packs/android/builtin/rootfs` | 按需安装的 Android 编译环境 |
 | 2 | `<files>/packs/android/<ver>/rootfs` | 兼容旧安装（`<ver>` 取字典序最大） |
 | 3 | `<files>/runtime/<ver>/rootfs` | 兼容旧运行时目录 |
-| 4 | `<files>/runtime-core/rootfs` | oc/apk 内置 runtime |
+| 4 | `<files>/runtime-core/rootfs` | 按需安装的 OC runtime |
 | 5 | `<files>/packs/runtime-core/<ver>/rootfs` | 兼容旧包 |
 
 ### proot 挂载与环境
@@ -74,47 +80,50 @@ debug 调试 API `127.0.0.1:42010`（均见 [`development.md`](development.md)�
 
 ### 启动与自愈
 
-`LocalServerService` → `RuntimeAssets.ensure` → `AndroidAssets.ensure`（apk）→ `LocalRuntime.start`：
+`LocalServerService` → `LocalRuntime.start`（要求 `PackManager.ocReady`；未安装时由 UI 引导下载）：
 
 1. 清理遗留 git/缓存/半成品 rootfs；
 2. 建 `$HOME` 目录与配置；
 3. 写 `opencode.jsonc`、`opencode-android/opencode.json`、skills、hosts/resolv；
 4. 用 proot 启动 `opencode serve --hostname 127.0.0.1 --port <SERVER_PORT>`。
 
-## 3. 内置组件与包
+## 3. 按需组件与包
 
-组件随 APK flavor 打包，首次启动解压一次，之后直接使用；没有独立的组件市场、下载安装或签名索引。
+扩展包不再随 APK 打包；用户在登录页引导或「设置 → 本机组件」中下载安装。
 
-| 内容 | APK 内位置 | 解压位置 | marker |
+| 内容 | 来源（`packs-1` Release 资产） | 解压位置 | marker |
 |---|---|---|---|
-| OpenCode musl rootfs（oc/apk） | `app/src/oc/assets/runtime/rootfs.tar.zst` | `files/runtime-core/rootfs` | `.installed-v2` |
-| OC 工具层（rg/fd/jq/gcc/make/cmake/zip/rsync/openssl/git-lfs 等） | `app/src/oc/assets/runtime/oc-tools.tar.zst` | 当前 runtime rootfs（OC 或 Android pack） | `.androc-oc-tools-v1` |
-| Android 工具链包（JDK/SDK/Gradle/build-tools + skills） | `app/src/apk/assets/android/pack.tar.zst` | `files/packs/android/builtin/` | `.installed-v1` |
-| APK 离线 Gradle 缓存（AGP 9.5.1 等） | `app/src/apk/assets/android/gradle-deps.tar.zst` | `$HOME/.gradle` | `.androc-seed-v1` |
-| SDK 补丁层 | `app/src/apk/assets/android/sdk-meta.tar.zst` | Android pack 的 `platforms/android-37.0/package.xml` | 按文件是否存在补 |
+| opencode 内核 | `opencode-2.6.7-arm64-musl.zst` | `files/runtime-core/bin/opencode` | 文件存在即就绪 |
+| OpenCode musl rootfs | `runtime-rootfs-2-0.tar.zst` | `files/runtime-core/rootfs` | `.installed-v2` |
+| OC 工具层（rg/fd/jq/gcc/make/cmake/zip/rsync/openssl/git-lfs 等） | `oc-tools-1.tar.zst` | 当前 runtime rootfs；归档另存 `files/runtime-core/oc-tools.tar.zst` | `.androc-oc-tools-v1` |
+| Android 工具链包（JDK/SDK/Gradle/build-tools + skills） | `android-pack-3-0.tar.zst` | `files/packs/android/builtin/` | `.installed-v1` |
+| APK 离线 Gradle 缓存（AGP 9.5.1 等） | `gradle-deps-1.tar.zst` | `$HOME/.gradle` | `.androc-seed-v1` |
+| SDK 补丁层 | `sdk-meta-1.tar.zst` | Android pack 的 `platforms/android-37.0/package.xml` | 按文件是否存在补 |
 
-- App 本体更新只走 GitHub Releases 的同发行版 APK，不做组件热更新。
-- 解压失败会清掉半成品，下次启动重试；已安装版本不受影响。
-- `oc` 和 `apk` 的 `rootfs` 解压由 `RuntimeAssets` / `AndroidAssets` 的 `LOCK` 串行化，防止并发解压。
-- Android 包的 skills 随包解压后在启动时复制到 `$HOME/.config/opencode/skills` 和
-  `$HOME/.config/opencode-android/skills`。
+- 所有包先校验 SHA-256 再解压；失败保留可重试状态并清半成品，已安装模块不受影响。
+- `oc` 与 `android` 的安装由 `PackManager` 串行化（单线程执行器 + 服务），防止并发解压。
+- Android 包的 skills 解压后在安装/启动时复制到 `$HOME/.config/opencode/skills` 和
+  `$HOME/.config/opencode-android/skills`；`oc-tools` 归档在 Android rootfs 中复用。
+- UI 的组件状态通过 `LocalRuntimeHost.components` 暴露；设置页/登录引导可查看占用、下载进度、
+  取消、卸载；卸载不删 `$HOME` 用户数据。
+- App 本体更新走 GitHub Releases 的 `androc-<ver>.apk`。
 
-### 包格式与新增内置包
+### 按需组件包格式与新增组件
 
-- **大包单文件**：rootfs/工具链打成一个 `tar.zst`（兼容 `tar.xz`），保留 Unix 权限/symlink/可执行位；
-  不要在 assets 里散放成千上万小文件。
-- **已压缩不再二次压缩**：`.tar.zst` / `.zst` / `.tar.xz` / `.xz` 在 `app/build.gradle` 的
-  `androidResources.noCompress` 中声明。
-- **小文件直接 assets**：小型配置、文本、脚本、`*.so`（放 `jniLibs/`）不额外压缩。
+- **大包单文件**：每个扩展包打成一个 `tar.zst`（兼容 `tar.xz`），保留 Unix 权限/symlink/可执行位；
+  APK 内只保留 UI 与小型配置/脚本/`*.so`。
+- **小文件直接 assets**：config、oc-corejs.js、oc-early.js、agents/skills/tools、`*.so`（放 `jniLibs/`）随 APK。
 - **顶层结构固定**：runtime 顶层 `rootfs/...`；android 顶层 `skills/` + `rootfs/...`；解压必须做
-  canonical path 检查，拒绝绝对路径/`..`/设备文件。
+  canonical path 检查，拒绝绝对路径/`..`/设备文件，跳过根目录条目 `./`。
 - **版本固定**：`opencode.version`、`runtime-pack.version` + `.sha256`、`android-pack.version` +
-  `.sha256`、`packs/android/manifest.json`、`packs/runtime/manifest.json`；仓库不提交大产物。
+  `.sha256`、`packs/android/manifest.json`、`packs/runtime/manifest.json`；`PackCatalog.kt` 固定
+  下载 URL、大小和 SHA-256。
 - 本地构建用 `scripts/build-*-pack.py`（ARM64 Alpine chroot），CI/其他机器用 `fetch-*.py` 下载校验，
-  `scripts/publish-packs.sh` 发布到 release；命令见 [`development.md`](development.md)。
+  镜像上传脚本在 `build/packs-mirror/`，发布到 fork Release `packs-*`。
 
-新增内置包至少补齐：版本固定文件、`fetch-*.py`、assets 放置约定、`*Assets.kt` 的
-`ensure()/rootfs()/hasBundled()/marker/LOCK/安全解压`、`noCompress`、文档与 RELEASE_NOTES。
+新增按需组件至少补齐：版本固定文件、打包/上传步骤、`PackCatalog.kt` 条目、
+`PackManager` 的模块定义与安装流程、`PackDownloadService` 展示、`noCompress`（如需）、文档与
+RELEASE_NOTES。
 
 ### 工具链布局与已知限制
 

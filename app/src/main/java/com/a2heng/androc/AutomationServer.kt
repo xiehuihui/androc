@@ -138,12 +138,55 @@ object AutomationServer {
                             }
                             path == "/plugins" -> JSONObject()
                                 .put("plugins", JSONArray())
-                                .put("note", "components are included in APK flavors")
+                                .put("note", "components are downloaded on demand")
                                 .toString()
                             path == "/plugin/install" || path == "/plugin/uninstall" -> JSONObject()
                                 .put("ok", false)
-                                .put("message", "插件已移除；组件随 APK flavor 内置")
+                                .put("message", "插件已移除；运行时组件改为按需下载安装")
                                 .toString()
+                            path == "/components" -> {
+                                val ctx = context
+                                val arr = JSONArray()
+                                if (ctx != null) {
+                                    for (c in PackManager.snapshot(ctx)) {
+                                        arr.put(JSONObject()
+                                            .put("id", c.id)
+                                            .put("installed", c.installed)
+                                            .put("phase", c.phase)
+                                            .put("doneBytes", c.doneBytes)
+                                            .put("totalBytes", c.totalBytes)
+                                            .put("message", c.message)
+                                            .put("error", c.error))
+                                    }
+                                }
+                                JSONObject().put("components", arr).toString()
+                            }
+                            path == "/components/install" && method == "POST" -> {
+                                val ctx = context
+                                val id = params["module"] ?: params["id"] ?: ""
+                                if (ctx == null || PackCatalog.module(id) == null) {
+                                    JSONObject().put("ok", false).put("message", "unknown module").toString()
+                                } else {
+                                    PackManager.install(ctx, id)
+                                    JSONObject().put("ok", true).put("message", "started $id").toString()
+                                }
+                            }
+                            path == "/components/cancel" && method == "POST" -> {
+                                val ctx = context
+                                val id = params["module"] ?: params["id"] ?: ""
+                                if (ctx != null) PackManager.cancel(ctx, id)
+                                JSONObject().put("ok", true).toString()
+                            }
+                            path == "/components/uninstall" && method == "POST" -> {
+                                val ctx = context
+                                val id = params["module"] ?: params["id"] ?: ""
+                                if (ctx == null) {
+                                    JSONObject().put("ok", false).put("message", "no context").toString()
+                                } else {
+                                    val err = PackManager.uninstall(ctx, id)
+                                    JSONObject().put("ok", err == null).put("message", err ?: "uninstalled").toString()
+                                }
+                            }
                             path == "/local" -> {
                                 val ctx = context
                                 JSONObject()

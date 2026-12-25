@@ -21,7 +21,7 @@ jobs:
   android:
     name: Signed Android APK
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
@@ -77,41 +77,6 @@ jobs:
           mkdir -p "$RUNNER_TEMP/signing"
           printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/signing/release.jks"
 
-      - name: Check opencode is the latest release
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python3 scripts/check-opencode-latest.py --strict
-
-      - name: Install zstd
-        run: sudo apt-get update -qq && sudo apt-get install -y zstd
-
-      - name: Fetch opencode runtime
-        run: python3 scripts/fetch-opencode.py
-
-      - name: Fetch bundled runtime (OC flavor)
-        run: python3 scripts/fetch-runtime.py
-
-      - name: Fetch Android toolchain (apk flavor)
-        run: python3 scripts/fetch-android-pack.py
-
-
-
-
-      - name: Warm common Android dependencies (small, high-frequency set)
-        run: |
-          ./gradlew -p scripts/fixtures/common-deps resolveCommon \
-            --console=plain --no-daemon
-
-
-      - name: Build OC tools layer
-        run: bash scripts/build-oc-tools.sh
-
-      - name: Build Android SDK metadata patch
-        run: bash scripts/build-sdk-meta.sh
-
-      - name: Build Gradle offline seed
-        run: bash scripts/build-gradle-seed.sh
-
       - name: Build signed release
         env:
           ANDROC_KEYSTORE: ${{ runner.temp }}/signing/release.jks
@@ -124,34 +89,28 @@ jobs:
             -PandrocVersionCode="${{ steps.version.outputs.code }}" \
             -PandrocRequireSigning=1
 
-      - name: 16 KB check (ui + oc + apk)
+      - name: 16 KB check
         env:
           ANDROC_16KB_STRICT: "1"
         run: |
-          for FLAVOR in ui oc apk; do
-            for APK in app/build/outputs/apk/$FLAVOR/release/*.apk; do
-              python3 scripts/check-16kb.py "$APK"
-            done
+          for APK in app/build/outputs/apk/release/*.apk; do
+            python3 scripts/check-16kb.py "$APK"
           done
 
       - name: Verify signatures
         run: |
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          for FLAVOR in ui oc apk; do
-            for APK in app/build/outputs/apk/$FLAVOR/release/*.apk; do
-              "$BT/apksigner" verify --print-certs "$APK"
-            done
+          for APK in app/build/outputs/apk/release/*.apk; do
+            "$BT/apksigner" verify --print-certs "$APK"
           done
 
       - name: Rename and checksum
         run: |
           mkdir -p out
-          for FLAVOR in ui oc apk; do
-            SRC=$(ls app/build/outputs/apk/$FLAVOR/release/*.apk | head -1)
-            NAME="androc-${{ steps.version.outputs.name }}-$FLAVOR.apk"
-            cp "$SRC" "out/$NAME"
-            (cd out && sha256sum "$NAME" > "$NAME.sha256")
-          done
+          SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          NAME="androc-${{ steps.version.outputs.name }}.apk"
+          cp "$SRC" "out/$NAME"
+          (cd out && sha256sum "$NAME" > "$NAME.sha256")
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7

@@ -14,7 +14,7 @@ import java.util.regex.Pattern
  *  不引入新依赖：HttpURLConnection + 系统的 org.json。 */
 object UpdateCheck {
     /** 发布 launcher APK 的仓库（releases 带 .apk）。 */
-    const val LAUNCHER_REPO = "a2heng/androc"
+    const val LAUNCHER_REPO = "xiehuihui/androc"
 
     /** opencode 二进制的仓库（和 Activity 用的一致）。 */
     const val OPENCODE_REPO = "anomalyco/opencode"
@@ -147,8 +147,9 @@ object UpdateCheck {
                 val rawTag = o.optString("tag_name", "")
                 if (!rawTag.startsWith(launcherChannel())) continue
                 val tag = parseVer(rawTag) ?: continue
-                // 本体更新必须跟随已安装的发行版：ui/oc/apk 各自更新。
+                // 0.9.7 起是单一 APK：androc-<tag>.apk；旧版命名作为兜底。
                 var apk: String? = null
+                var fallback: String? = null
                 val assets = o.optJSONArray("assets")
                 if (assets != null) {
                     for (k in 0 until assets.length()) {
@@ -156,12 +157,16 @@ object UpdateCheck {
                         val name = a.optString("name", "")
                         val url = a.optString("browser_download_url", "")
                         if (url.isEmpty() || !name.endsWith(".apk")) continue
-                        if (name.endsWith("-" + BuildConfig.FLAVOR + ".apk")) {
+                        if (name == "androc-$tag.apk" || name == "androc-${rawTag.removePrefix("v")}.apk") {
                             apk = url
                             break
                         }
+                        if (fallback == null && !name.contains("-ui.apk") && !name.contains("-apk.apk")) {
+                            fallback = url
+                        }
                     }
                 }
+                if (apk == null) apk = fallback
                 if (apk != null) return arrayOf(tag, apk)
             }
         } catch (_: Exception) {

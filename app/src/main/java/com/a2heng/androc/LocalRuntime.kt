@@ -241,8 +241,7 @@ object LocalRuntime {
     @JvmStatic
     fun prootAvailable(ctx: Context): Boolean {
         val nd = File(ctx.applicationInfo.nativeLibraryDir)
-        return File(nd, "libopencode2_bin.so").isFile &&
-            File(nd, "libld_musl.so").isFile &&
+        return File(nd, "libld_musl.so").isFile &&
             File(nd, "libstdcxx.so").isFile &&
             File(nd, "libgcc_s.so").isFile &&
             File(nd, "libproot.so").isFile &&
@@ -376,9 +375,9 @@ object LocalRuntime {
         NativeRuntimeConfig.write(nativeConfigDir, config, agentShell)
         prepareNetworkOverrides(app, home, etc)
 
-        var bin = runtimeBinary(app)
-        if (bin == null) bin = File(nd, "libopencode2_bin.so")
-        val rootfs = MuslRootfs.dir(app) ?: throw IOException("Android 插件（musl rootfs）未安装")
+        val bin = runtimeBinary(app) ?: RuntimeAssets.binary(app)
+            ?: throw IOException("OpenCode 运行时尚未安装，请先在应用内下载")
+        val rootfs = MuslRootfs.dir(app) ?: throw IOException("OpenCode 运行时尚未安装，请先在应用内下载")
         prepareExtendedRootfs(app, rootfs, home)
         val proot = File(nd, "libproot.so")
         val loader = File(nd, "libproot_loader.so")
@@ -440,7 +439,8 @@ object LocalRuntime {
         env["COLORTERM"] = "truecolor"
         val cmd = prootCmd(
             app, home, tmp, etc, rootfs, nd,
-            File(nd, "libopencode2_bin.so"), proot, env, home.absolutePath,
+                runtimeBinary(app) ?: RuntimeAssets.binary(app) ?: File(nd, "libopencode2_bin.so"),
+            proot, env, home.absolutePath,
         )
         // 用 script 分配真 PTY，bash 才能正确处理提示符、行编辑和折行。
         val script = File(rootfs, "usr/bin/script")
@@ -512,7 +512,8 @@ object LocalRuntime {
             env["PWD"] = home.absolutePath
             val cmd = prootCmd(
                 app, home, tmp, etc, rootfs, nd,
-                File(nd, "libopencode2_bin.so"), proot, env, home.absolutePath,
+                    runtimeBinary(app) ?: RuntimeAssets.binary(app) ?: File(nd, "libopencode2_bin.so"),
+            proot, env, home.absolutePath,
             )
             cmd.add("/bin/sh")
             cmd.add("-c")
@@ -610,7 +611,8 @@ object LocalRuntime {
         env["ANDROID_DATA"] = "/data"
         val toolsPath = "/opt/androc/bin"
         val basePath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-        env["PATH"] = if ("apk" == BuildConfig.FLAVOR) {
+        val androidTools = PackManager.androidReady(app)
+        env["PATH"] = if (androidTools) {
             toolsPath + ":/opt/android-sdk/build-tools/36.0.0:" +
                 "/opt/android-sdk/platform-tools:/opt/platform-tools:" +
                 "/opt/gradle/gradle-9.9.1/bin:" +
@@ -627,8 +629,8 @@ object LocalRuntime {
         env["LOGNAME"] = "androc"
         env["NO_COLOR"] = "1"
         env["CI"] = "1"
-        // Android 工具链只在 apk 包里存在；OC/UI 不要暴露不存在的路径。
-        if ("apk" == BuildConfig.FLAVOR) {
+        // Android 工具链只在按需安装 Android 编译环境后存在。
+        if (androidTools) {
             env["JAVA_HOME"] = "/usr/lib/jvm/java-21-openjdk"
             env["ANDROID_HOME"] = "/opt/android-sdk"
             env["ANDROID_SDK_ROOT"] = "/opt/android-sdk"

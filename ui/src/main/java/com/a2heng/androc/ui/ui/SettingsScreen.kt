@@ -70,6 +70,7 @@ fun SettingsScreen(model: AppModel) {
     var showProviderConnect by remember { mutableStateOf(false) }
     var showMcp by remember { mutableStateOf(false) }
     var showPlugins by remember { mutableStateOf(false) }
+    var showComponents by remember { mutableStateOf(false) }
     var showSkills by remember { mutableStateOf(false) }
     var showSavedPermissions by remember { mutableStateOf(false) }
     var showJobs by remember { mutableStateOf(false) }
@@ -78,6 +79,7 @@ fun SettingsScreen(model: AppModel) {
     var pendingTheme by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         model.loadMeta()
+        model.refreshComponents()
     }
     // Go 额度只对 opencode-go 模型显示；选到其它模型时不占位置。
     val goModel = resolvedModel(model)?.providerID == "opencode-go"
@@ -361,6 +363,23 @@ fun SettingsScreen(model: AppModel) {
                 }
             }
 
+            // ------------------------------------------------------------ 本机组件
+            SettingGroup {
+                top.yukonga.miuix.kmp.basic.BasicComponent(
+                    title = "OpenCode 运行时",
+                    summary = componentSummaryText(model.componentById("oc")),
+                    onClick = { showComponents = true },
+                    endActions = { Chevron() },
+                )
+                SettingsDivider()
+                top.yukonga.miuix.kmp.basic.BasicComponent(
+                    title = "Android 编译环境",
+                    summary = componentSummaryText(model.componentById("android")),
+                    onClick = { showComponents = true },
+                    endActions = { Chevron() },
+                )
+            }
+
             // ------------------------------------------------------------ 更新
             SettingGroup {
                 top.yukonga.miuix.kmp.basic.BasicComponent(
@@ -435,6 +454,9 @@ fun SettingsScreen(model: AppModel) {
         }
         if (showPlugins) {
             PluginsDialog(model) { showPlugins = false }
+        }
+        if (showComponents) {
+            ComponentsDialog(model) { showComponents = false }
         }
         if (showSkills) {
             SkillsDialog(model) { showSkills = false }

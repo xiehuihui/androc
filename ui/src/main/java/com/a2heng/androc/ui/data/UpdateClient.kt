@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit
 /** 从 GitHub Releases 检查/下载更新（公开仓库，不需要 token）。 */
 object UpdateClient {
 
-    private const val API = "https://api.github.com/repos/a2heng/androc/releases/latest"
+    private const val API = "https://api.github.com/repos/xiehuihui/androc/releases/latest"
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -56,13 +56,17 @@ object UpdateClient {
             val tag = (body["tag_name"] as? JsonPrimitive)?.content ?: return null
             val page = (body["html_url"] as? JsonPrimitive)?.content ?: return null
             val assets = body["assets"]?.jsonArray ?: return UpdateInfo(tag, page, null)
-            // 自更新只认这三种命名：-ui.apk / -oc.apk / -apk.apk。
-            val suffix = "-${AppBuild.flavor}.apk"
+            // 0.9.7 起是单一 APK：androc-<tag>.apk；兼容旧发行版命名作为兜底。
             fun nameOf(o: JsonObject): String =
                 (o["name"] as? JsonPrimitive)?.content ?: ""
-            val apk = assets.mapNotNull { it as? JsonObject }
-                .firstOrNull { nameOf(it).endsWith(suffix) }
+            val objs = assets.mapNotNull { it as? JsonObject }
+            val unified = setOf("androc-$tag.apk", "androc-${tag.removePrefix("v")}.apk")
+            val apk = objs.firstOrNull { nameOf(it) in unified }
                 ?.let { (it["browser_download_url"] as? JsonPrimitive)?.content }
+                ?: objs.firstOrNull {
+                    val n = nameOf(it)
+                    n.endsWith(".apk") && !n.contains("-ui.apk") && !n.contains("-apk.apk")
+                }?.let { (it["browser_download_url"] as? JsonPrimitive)?.content }
             return UpdateInfo(tag, page, apk)
         }
     }

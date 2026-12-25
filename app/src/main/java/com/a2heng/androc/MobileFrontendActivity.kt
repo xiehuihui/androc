@@ -74,8 +74,8 @@ class MobileFrontendActivity : AppCompatActivity() {
             c.isAppearanceLightNavigationBars = !dark
         }
         setContentView(buildLoading())
-        // 自更新要选对发行版：ui / oc / apk 分别下载同名 APK。
-        AppBuild.flavor = BuildConfig.FLAVOR
+        // 0.9.7 起三合一：单一 APK，运行时与 Android 工具链按需下载。
+        AppBuild.flavor = "full"
         // 悬浮球挂在进程生命周期上：任意 Activity 退到后台都能显示。
         OverlayBubble.install(applicationContext)
         // 连接保活是前台服务：Android 13+ 没有通知权限时通知栏不显示，
@@ -84,11 +84,9 @@ class MobileFrontendActivity : AppCompatActivity() {
             ActivityResultContracts.RequestPermission(),
         ) { }
         requestNotifPermission()
-        // 先准备内置包（只解压一次），再显示 UI；本机 server 仍然等用户点
-        // 「本机 → 启动并登录」才启动。准备和连接分成两步，各自有固定展示。
-        // 每次启动都先 ensure（已解压时立即返回）：保证不会在解压完成前
-        // 自动恢复上次的本机连接。
-        showPreparation()
+        // 统一 APK 不再内置/预解压运行时，直接进 UI；运行时与 Android 工具链
+        // 在界面里按需下载，本机 server 仍等用户点「启动并连接」才启动。
+        showFrontend()
     }
 
     private fun requestNotifPermission() {
@@ -188,39 +186,6 @@ class MobileFrontendActivity : AppCompatActivity() {
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics),
     )
 
-    /** 内置 runtime / Android 工具链是否已经解压好。 */
-    private fun needsPreparation(): Boolean {
-        if ("ui" == BuildConfig.FLAVOR) return false
-        val runtime = RuntimeAssets.rootfs(this) != null
-        val android = "apk" != BuildConfig.FLAVOR || AndroidAssets.rootfs(this) != null
-        val tools = "oc" != BuildConfig.FLAVOR || RuntimeAssets.toolsReady(this)
-        val gradle = "apk" != BuildConfig.FLAVOR || GradleSeed.ready(this)
-        return !runtime || !android || !tools || !gradle
-    }
-
-    /** 首次/升级后：单独的解压页，带取消；完成后再进登录/连接 UI。 */
-    private fun showPreparation() {
-        // ui flavor 是纯客户端：没有本地 runtime，直接进登录/连接页。
-        if ("ui" == BuildConfig.FLAVOR) {
-            showFrontend()
-            return
-        }
-        preparingCancelled = false
-        setContentView(buildLoading())
-        status?.text = "正在解压运行环境…"
-        Thread({
-            try {
-                RuntimeAssets.ensure(this)
-                if ("oc" == BuildConfig.FLAVOR) RuntimeAssets.ensureTools(this)
-                AndroidAssets.ensure(this)
-                if ("apk" == BuildConfig.FLAVOR) GradleSeed.ensure(this)
-                if (!preparingCancelled) ui.post { showFrontend() }
-            } catch (e: Exception) {
-                ui.post { status?.text = "准备失败：" + e.message }
-            }
-        }, "androc-prepare").start()
-    }
-
     private fun startServerAndShow() {
         if (starting || mounted) return
         starting = true
@@ -273,15 +238,11 @@ class MobileFrontendActivity : AppCompatActivity() {
         mounted = true
         val pwd = LocalRuntime.serverPassword(this)
         try {
-            // 把本机组件暴露给共用的登录/设置对话框。
-            // oc/apk 自带 runtime；ui 只有下载/解压后才有。
+            // 把本机组件暴露给共用的登录/设置对话框：运行时按需下载，装好才算 installed。
+            LocalRuntimeHost.components = PackManager.Host(applicationContext)
             LocalRuntimeHost.launcher = object : LocalRuntimeLauncher {
                 override val installed: Boolean
-                    // oc/apk 自带 runtime + OC，永远算已安装；
-                    // ui 只有下载/解压后才算。
-                    get() = "ui" != BuildConfig.FLAVOR ||
-                        RuntimeAssets.available(this@MobileFrontendActivity) ||
-                        MuslRootfs.available(this@MobileFrontendActivity)
+                    get() = PackManager.ocReady(this@MobileFrontendActivity)
 
                 override val version: String
                     get() = BuildConfig.OPENCODE_VERSION
@@ -332,7 +293,7 @@ class MobileFrontendActivity : AppCompatActivity() {
             // 默认模型来自服务端；这个 writer 是服务端没有 fs.write 时的本机兜底。
             OpenCodeMobileHost.setServerModelWriter(AppServerModelWriter(this))
             OpenCodeMobileHost.show(
-                this, if ("ui" == BuildConfig.FLAVOR) "" else URL, pwd, shell,
+                this, URL, pwd, shell,
                 LocalRuntime.homeDir(this).absolutePath,
                 true, true,
             )

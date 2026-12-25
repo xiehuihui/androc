@@ -140,8 +140,8 @@ start_host_server() {
 
 ensure_emulator
 
-./gradlew :app:assembleUiDebug -PandrocAbis=arm64-v8a,x86_64 --console=plain >/dev/null
-adb_s install -r app/build/outputs/apk/ui/debug/app-ui-debug.apk >/dev/null
+./gradlew :app:assembleDebug -PandrocAbis=arm64-v8a,x86_64 --console=plain >/dev/null
+adb_s install -r app/build/outputs/apk/debug/app-debug.apk >/dev/null
 # 每次从干净状态开始，保证流程可重复（回到登录页）
 adb_s shell pm clear "$PKG" >/dev/null
 adb_s shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true

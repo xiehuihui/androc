@@ -74,10 +74,7 @@ private enum class LoginMode(val label: String, val kind: ConnectionKind) {
 
 @Composable
 fun ConnectScreen(model: AppModel) {
-    val modes = remember {
-        if (AppBuild.isUi) listOf(LoginMode.Lan, LoginMode.Remote)
-        else listOf(LoginMode.Local, LoginMode.Lan, LoginMode.Remote)
-    }
+    val modes = remember { listOf(LoginMode.Local, LoginMode.Lan, LoginMode.Remote) }
     val initialMode = remember {
         val fromUrl = if (model.serverUrl.isBlank()) null else when (connectionKindOf(model.serverUrl)) {
             ConnectionKind.Local -> LoginMode.Local
@@ -726,7 +723,7 @@ fun ConnectScreen(model: AppModel) {
                 }.getOrNull().orEmpty()
             }
             Text(
-                "Androc $version · " + if (AppBuild.isUi) "ui 远程客户端" else "内置 OpenCode",
+                "Androc $version · 本机运行时按需下载",
                 style = type.footnote2,
                 color = colors.onSurfaceSecondary,
                 modifier = Modifier.fillMaxWidth(),
@@ -856,8 +853,12 @@ fun ConnectScreen(model: AppModel) {
 
 @Composable
 private fun LocalPanel(model: AppModel) {
+    LaunchedEffect(Unit) { model.refreshComponents() }
     val colors = MiuixTheme.colorScheme
     val type = MiuixTheme.textStyles
+    val oc = model.componentById("oc")
+    val busy = componentBusy(oc)
+    var confirmInstall by remember { mutableStateOf(false) }
     top.yukonga.miuix.kmp.basic.Card {
         Row(
             Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
@@ -881,12 +882,18 @@ private fun LocalPanel(model: AppModel) {
             Column(Modifier.weight(1f)) {
                 Text("本机 OpenCode", style = type.title3)
                 Text(
-                    "内置 opencode 与 Alpine 运行时",
+                    when {
+                        oc?.installed == true -> "已安装 · OpenCode ${oc.version}"
+                        busy -> "正在准备运行时…"
+                        else -> "按需下载 opencode 与 Alpine 运行时"
+                    },
                     style = type.footnote1,
                     color = colors.onSurfaceSecondary,
                 )
             }
-            if (model.connecting) top.yukonga.miuix.kmp.basic.CircularProgressIndicator(progress = null, size = 18.dp)
+            if (model.connecting || busy) {
+                top.yukonga.miuix.kmp.basic.CircularProgressIndicator(progress = null, size = 18.dp)
+            }
         }
     }
     Spacer(Modifier.height(14.dp))
@@ -894,35 +901,101 @@ private fun LocalPanel(model: AppModel) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
             Text("OpenCode 运行在安卓手机上", style = type.body2)
             Text(
-                "服务和会话都在这台手机里；占用的存储与内存比远程连接多。",
+                if (oc?.installed == true) {
+                    "服务和会话都在这台手机里；占用的存储与内存比远程连接多。"
+                } else {
+                    "首次使用需要下载 OpenCode 运行时（opencode 内核 + Alpine rootfs + 命令行工具）；安装后即可离线使用。"
+                },
                 style = type.footnote1,
                 color = colors.onSurfaceSecondary,
             )
         }
     }
     Spacer(Modifier.height(16.dp))
-    if (model.connectionError != null) {
-        FormError(null, model.connectionError)
+    val err = model.connectionError ?: if (oc?.phase == "failed" && !busy) oc.error else null
+    if (err != null) {
+        FormError(null, err)
         Spacer(Modifier.height(10.dp))
     }
-    top.yukonga.miuix.kmp.basic.Button(
-        onClick = {
-            if (model.connecting) model.cancelConnect() else model.startLocalNow()
-        },
-        modifier = Modifier.fillMaxWidth(),
-        colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.buttonColorsPrimary(),
-    ) {
-        top.yukonga.miuix.kmp.basic.Text(
-            text = if (model.connecting) "正在启动本机…" else "启动并连接",
-            style = MiuixTheme.textStyles.button,
-        )
+    when {
+        oc == null -> {
+            top.yukonga.miuix.kmp.basic.Button(
+                onClick = { model.startLocalNow() },
+                modifier = Modifier.fillMaxWidth(),
+                colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.buttonColorsPrimary(),
+            ) {
+                top.yukonga.miuix.kmp.basic.Text(
+                    text = if (model.connecting) "正在启动本机…" else "启动并连接",
+                    style = MiuixTheme.textStyles.button,
+                )
+            }
+        }
+        oc.installed -> {
+            top.yukonga.miuix.kmp.basic.Button(
+                onClick = {
+                    if (model.connecting) model.cancelConnect() else model.startLocalNow()
+                },
+                modifier = Modifier.fillMaxWidth(),
+                colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.buttonColorsPrimary(),
+            ) {
+                top.yukonga.miuix.kmp.basic.Text(
+                    text = if (model.connecting) "正在启动本机…" else "启动并连接",
+                    style = MiuixTheme.textStyles.button,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "运行时已就绪，服务只在这台手机上启动。",
+                style = type.footnote2,
+                color = colors.onSurfaceSecondary,
+            )
+        }
+        busy -> {
+            top.yukonga.miuix.kmp.basic.Card {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                    ComponentProgressBlock(oc)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "下载在后台继续，可离开此页面；取消后进度会保留。",
+                        style = type.footnote2,
+                        color = colors.onSurfaceSecondary,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    top.yukonga.miuix.kmp.basic.Button(
+                        onClick = { model.cancelComponent(oc.id) },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.buttonColors(),
+                    ) {
+                        top.yukonga.miuix.kmp.basic.Text(
+                            text = "取消下载",
+                            style = MiuixTheme.textStyles.button,
+                        )
+                    }
+                }
+            }
+        }
+        else -> {
+            top.yukonga.miuix.kmp.basic.Button(
+                onClick = { confirmInstall = true },
+                modifier = Modifier.fillMaxWidth(),
+                colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.buttonColorsPrimary(),
+            ) {
+                top.yukonga.miuix.kmp.basic.Text(
+                    text = if (oc.phase == "failed") "重试下载运行时" else "下载并安装运行时（${fmtBytes(oc.downloadBytes)}）",
+                    style = MiuixTheme.textStyles.button,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "下载约 ${fmtBytes(oc.downloadBytes)}，解压安装后约占用 ${fmtBytes(oc.unpackBytes)} 存储；支持断点续传，建议在 Wi-Fi 下进行。",
+                style = type.footnote2,
+                color = colors.onSurfaceSecondary,
+            )
+        }
     }
-    Spacer(Modifier.height(10.dp))
-    Text(
-        "首次启动会解压内置运行时，之后从本机直接加载。",
-        style = type.footnote2,
-        color = colors.onSurfaceSecondary,
-    )
+    if (confirmInstall && oc != null) {
+        ComponentInstallConfirmDialog(model, oc, onDismiss = { confirmInstall = false })
+    }
 }
 
 @Composable

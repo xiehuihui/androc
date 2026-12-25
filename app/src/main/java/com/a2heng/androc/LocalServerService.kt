@@ -15,7 +15,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 
-/** 本机 OpenCode 服务端的前台服务：负责解压内置 runtime、启动/停止它。 */
+/** 本机 OpenCode 服务端的前台服务：启动/停止按需安装的运行时。 */
 class LocalServerService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent != null && ACTION_STOP == intent.action) {
@@ -29,9 +29,6 @@ class LocalServerService : Service() {
         // 服务已经是前台，可以在后台等待。
         Thread({
             try {
-                // 内置 runtime 在这里解压（只做一次），然后再启动。
-                RuntimeAssets.ensure(applicationContext)
-                AndroidAssets.ensure(applicationContext)
                 // 有 root 时，HOME 需要先把 "sdcard" bind mount 好再启动服务端：
                 // 选择器才能显示干净的 ~/sdcard/... 而不是带 ".." 的路径。
                 LocalRuntime.ensureSdcardMount(applicationContext)

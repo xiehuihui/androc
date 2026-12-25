@@ -1,6 +1,6 @@
 # Androc 设计
 
-> 一句话：**一个 UI，一套 proot + Alpine musl 运行时，组件按固定组合内置于 APK flavor；每样东西只有一个权威路径，失败能自愈或续跑。**
+> 一句话：**一个 UI，一套 proot + Alpine musl 运行时，单一轻量 APK + 按需组件；每样东西只有一个权威路径，失败能自愈或续跑。**
 
 Androc 的复杂度集中在宿主：启动、挂载、解压、自愈。用户和 agent 看到的只有
 “连接服务器、发消息、开终端、编译 Android 项目”。
@@ -12,11 +12,11 @@ Androc 的复杂度集中在宿主：启动、挂载、解压、自愈。用户�
 | 1 | **单一运行时** | 所有进程都在 `proot -r <rootfs>` 内：opencode server、agent shell、终端、Gradle。`nativeLibraryDir/libproot.so` + `libproot_loader.so` 是唯一入口；rootfs 是 Alpine musl。 |
 | 2 | **单一权威路径** | `$HOME` 只有一套（`files/home` 的 canonical path）；server cwd 是 `$HOME`，会话 cwd 是用户项目；`nativeLibraryDir` 每次启动从 `ApplicationInfo` 读取。proot 把 `$HOME`、`/dev`、`/proc`、`/sys`、`/system`、`hosts`、`resolv.conf` 绑进 rootfs，路径在内外一致。 |
 | 3 | **rootfs 单一优先级** | 由 `MuslRootfs.dir` 唯一实现：`packs/android/builtin/rootfs` → `packs/android/<ver>/rootfs` → `runtime/<ver>/rootfs` → `runtime-core/rootfs` → `packs/runtime-core/<ver>/rootfs`。 |
-| 4 | **组件内化到 flavor** | `ui` = UI；`oc` = UI + OC + Runtime；`apk` = UI + OC + Runtime + Android 工具链。内置资源随 APK 更新，不做独立组件市场/热更新。 |
+| 4 | **单一 APK + 按需组件** | 基础 APK 只含 UI；`oc`（OpenCode 内核 + rootfs + oc-tools）与 `android`（Android 编译环境，依赖 oc）由 `PackManager` 从 `packs-1` Release 下载并校验 SHA-256。不把大包重新打进 APK。 |
 | 5 | **UI 单一来源** | `ui/` 是唯一 Compose 源码，不复制第二份；本机 server、shell、文件根由 `app/` 通过 `LocalRuntimeHost` / `LocalShellSpawner` 注入。 |
 | 6 | **自愈与续跑** | 内置 rootfs / pack 带 marker；解压先写临时目录再原子改名；失败清半成品，下次重试；启动前清理上一轮残留进程。 |
 | 7 | **启动按需** | App 启动只挂 UI；点“本机 → 启动并登录”才启动 opencode，前台服务负责保活；远程连接只走 HTTP/SSE。 |
-| 8 | **版本单一来源** | opencode 版本只写在 `opencode.version`；发版 CI 用 `scripts/check-opencode-latest.py --strict` 校验；`RELEASE_NOTES.md` 只保留当前版本。 |
+| 8 | **版本单一来源** | App 版本来自 tag / `app/build.gradle`；`opencode.version` 记录当前扩展包内核版本；`RELEASE_NOTES.md` 只保留当前版本。 |
 
 新增路径先确认属于 `$HOME`、rootfs 还是 `nativeLibraryDir`，并同步 `docs/runtime.md`；
 新增 rootfs 来源时同步 `MuslRootfs.dir` 与 `docs/runtime.md`；新增 UI 行为时保持本文
@@ -54,7 +54,8 @@ Androc 的复杂度集中在宿主：启动、挂载、解压、自愈。用户�
 
 | 路径 | 作用 |
 |---|---|
-| `app/.../MobileFrontendActivity.kt` | launcher：准备内置资源、注入本机 launcher/shell、挂载 `:ui` |
+| `app/.../MobileFrontendActivity.kt` | launcher：注入本机 launcher/shell/组件宿主、挂载 `:ui` |
+| `app/.../PackManager.kt` / `PackCatalog.kt` / `PackDownloadService.kt` | 按需组件状态机、下载/续传/校验/解压、前台下载服务 |
 | `app/.../LocalRuntime.kt` / `LocalServerService.kt` | proot 启动、bind、本机 server、终端、密码 |
 | `app/.../MuslRootfs.kt` | rootfs 选择与 proot 命令 |
 | `app/.../RuntimeAssets.kt` / `AndroidAssets.kt` | 内置 runtime / Android pack / 工具层解压与 marker |
@@ -164,7 +165,7 @@ Androc 的复杂度集中在宿主：启动、挂载、解压、自愈。用户�
 - 新建会话对话框：底部操作行左侧「新建文件夹」、右侧「新建会话」（相当于确认，不再单独放取消）；
   点「新建文件夹」后整行变成输入框 + 创建/取消，卡片高度不变；窄屏时中间提示自动让位。
 - 悬浮窗设置：透明度三档（极透明/半透明/不透明）、颜色（黑/白/跟随主题）；权限未授予时点按跳系统授权。
-- 自更新只按当前 `BuildConfig.FLAVOR` 精确匹配 `androc-<ver>-ui.apk` / `-oc.apk` / `-apk.apk`。
+- 自更新按 `androc-<ver>.apk` 匹配（兼容旧版 `-ui/-oc/-apk` 命名作为兜底），repo 为 fork `xiehuihui/androc`。
 
 ## 5. 聊天与工具卡片
 
@@ -352,7 +353,7 @@ Androc 的复杂度集中在宿主：启动、挂载、解压、自愈。用户�
 
 - [ ] 新增路径时确认属于 `$HOME`、rootfs 还是 `nativeLibraryDir`，并写进 [`runtime.md`](runtime.md)。
 - [ ] 新增 rootfs 来源时同时改 `MuslRootfs.dir` 与本文 §1。
-- [ ] 新增内置组件/工具时按 flavor 组合规则处理，并更新 [`runtime.md`](runtime.md)。
+- [ ] 新增按需组件/工具时更新 `PackCatalog` / packs 镜像，并更新 [`runtime.md`](runtime.md)。
 - [ ] 新增 UI 行为时保持本文 §4-§7；改音频/预览/SSE 行为时同步 [`client.md`](client.md)。
 - [ ] 改启动链路时完成 [`development.md`](development.md) 的真机验收。
 - [ ] 发版前跑 `check-opencode-latest.py --strict`，确认 `ui` / `oc` / `apk` 三个 APK 都能安装启动。

@@ -5,13 +5,12 @@ import android.util.Log
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.zstandard.ZstdCompressorInputStream
-import org.tukaani.xz.XZInputStream
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
-import java.io.InputStream
 import java.nio.file.DirectoryStream
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -20,63 +19,140 @@ import java.nio.file.Paths
 import java.nio.file.StandardCopyOption
 
 /**
- * 内置 runtime-core（assets/runtime/rootfs.tar.zst）的解压与定位。
+ * OpenCode 运行时模块（按需下载，不再内置在 APK 里）的安装、定位与清理。
  *
- * oc/apk 自带这一份，装完就能起本机 OpenCode；ui 不带，只能连远程。
+ * 模块包含三部分：
+ * - 内核二进制 files/runtime-core/bin/opencode
+ * - Alpine rootfs files/runtime-core/rootfs（marker .installed-v2）
+ * - OC 工具层归档 files/runtime-core/oc-tools.tar.zst（解压进 rootfs，marker .androc-oc-tools-v1）
  */
 internal object RuntimeAssets {
     private const val TAG = "OpenCodeRuntimeAssets"
-    private val ASSETS = arrayOf("runtime/rootfs.tar.zst", "runtime/rootfs.tar.xz")
     private const val MARKER = ".installed-v2"
 
     /** OC 额外工具层（jq/rg/fd/build-base/cmake/zip/rsync 等），解压进 rootfs。 */
-    private const val TOOLS_ASSET = "runtime/oc-tools.tar.zst"
-    private const val TOOLS_MARKER = ".androc-oc-tools-v1"
+    const val TOOLS_ARCHIVE = "oc-tools.tar.zst"
+    const val TOOLS_MARKER = ".androc-oc-tools-v1"
 
-    /** 同一进程里可能同时有多个启动请求；解压必须串行，否则会互相删掉半成品。 */
+    /** 同一进程里可能同时有多个启动/安装请求；解压必须串行，否则会互相删掉半成品。 */
     private val LOCK = Any()
+
+    private fun coreDir(ctx: Context): File = File(ctx.filesDir, "runtime-core")
+
+    private fun markerFile(ctx: Context): File = File(coreDir(ctx), MARKER)
+
+    private fun toolsArchiveFile(ctx: Context): File = File(coreDir(ctx), TOOLS_ARCHIVE)
 
     /** 已解压的 rootfs，或 null。 */
     @JvmStatic
     fun rootfs(ctx: Context): File? {
-        val root = File(ctx.filesDir, "runtime-core")
-        val marker = File(root, MARKER)
+        val root = coreDir(ctx)
         val fs = File(root, "rootfs")
-        return if (marker.isFile && fs.isDirectory) fs else null
+        return if (markerFile(ctx).isFile && fs.isDirectory) fs else null
     }
 
-    /** 有内置 asset 但还没解压。 */
+    /** 已安装的 opencode 内核二进制，或 null。 */
     @JvmStatic
-    fun pending(ctx: Context): Boolean = rootfs(ctx) == null && hasBundled(ctx)
+    fun binary(ctx: Context): File? {
+        val f = File(coreDir(ctx), "bin/opencode")
+        return if (f.isFile && f.length() > 0) f else null
+    }
 
     @JvmStatic
     fun available(ctx: Context): Boolean = rootfs(ctx) != null
 
-    private fun hasBundled(ctx: Context): Boolean = ASSETS.any {
-        try {
-            ctx.assets.open(it).close()
-            true
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    /** OC 工具层是否已解压；没有内置工具层的构建视为就绪。 */
+    /** 工具层是否已解压到当前 rootfs。 */
     @JvmStatic
     fun toolsReady(ctx: Context): Boolean {
-        val fs = rootfs(ctx) ?: return true
-        if (!hasBundledTools(ctx)) return true
+        val fs = rootfs(ctx) ?: return false
         return File(fs, TOOLS_MARKER).isFile
     }
 
-    private fun hasBundledTools(ctx: Context): Boolean = try {
-        ctx.assets.open(TOOLS_ASSET).close()
-        true
-    } catch (_: Exception) {
-        false
+    /** 整个 OpenCode 运行时是否就绪。 */
+    @JvmStatic
+    fun installed(ctx: Context): Boolean =
+        rootfs(ctx) != null && binary(ctx) != null && toolsReady(ctx)
+
+    /**
+     * 把压缩的 opencode 二进制（zst 单文件流）解到 files/runtime-core/bin/opencode，
+     * 设可执行位并原子改名。
+     */
+    @JvmStatic
+    @Throws(IOException::class)
+    fun installBinary(ctx: Context, archive: File): File {
+        synchronized(LOCK) {
+            val binDir = File(coreDir(ctx), "bin")
+            if (!binDir.isDirectory && !binDir.mkdirs() && !binDir.isDirectory) {
+                throw IOException("cannot create $binDir")
+            }
+            val out = File(binDir, "opencode")
+            val tmp = File(binDir, "opencode.tmp")
+            try {
+                BufferedInputStream(FileInputStream(archive), 1 shl 18).use { raw ->
+                    ZstdCompressorInputStream(raw).use { dec ->
+                        BufferedOutputStream(FileOutputStream(tmp), 1 shl 18).use { os ->
+                            val buf = ByteArray(1 shl 18)
+                            var n = dec.read(buf)
+                            while (n > 0) {
+                                os.write(buf, 0, n)
+                                n = dec.read(buf)
+                            }
+                        }
+                    }
+                }
+                tmp.setExecutable(true, false)
+                tmp.setReadable(true, false)
+                if (out.exists()) out.delete()
+                if (!tmp.renameTo(out)) {
+                    tmp.copyTo(out, overwrite = true)
+                    tmp.delete()
+                }
+                return out
+            } catch (e: Exception) {
+                tmp.delete()
+                if (e is IOException) throw e
+                throw IOException("opencode 内核解压失败：${e.message}", e)
+            }
+        }
     }
 
-    /** 把 OC 工具层叠到指定 rootfs；APK 的 Android pack 也用它。 */
+    /** 解压 runtime rootfs（tar.zst），写 marker。 */
+    @JvmStatic
+    @Throws(IOException::class)
+    fun installRootfs(ctx: Context, archive: File): File {
+        synchronized(LOCK) {
+            val root = coreDir(ctx)
+            val fs = File(root, "rootfs")
+            val marker = markerFile(ctx)
+            deleteTree(fs)
+            marker.delete()
+            if (!root.isDirectory && !root.mkdirs() && !root.isDirectory) {
+                throw IOException("cannot create $root")
+            }
+            try {
+                extractArchive(archive, root)
+                if (!fs.isDirectory) throw IOException("rootfs 解压后缺失")
+                marker.createNewFile()
+                return fs
+            } catch (e: Exception) {
+                deleteTree(fs)
+                marker.delete()
+                if (e is IOException) throw e
+                throw IOException("rootfs 解压失败：${e.message}", e)
+            }
+        }
+    }
+
+    /** 保存 OC 工具层归档到 runtime-core，供 Android rootfs 复用。 */
+    @JvmStatic
+    fun storeToolsArchive(ctx: Context, archive: File) {
+        val dest = toolsArchiveFile(ctx)
+        if (dest.isFile && dest.length() > 0) return
+        dest.parentFile?.mkdirs()
+        archive.copyTo(dest, overwrite = true)
+    }
+
+    /** 把 OC 工具层叠到指定 rootfs；Android rootfs 也用它。 */
     @JvmStatic
     @JvmOverloads
     @Throws(IOException::class)
@@ -84,21 +160,16 @@ internal object RuntimeAssets {
         if (fs == null || !fs.isDirectory) return
         val marker = File(fs, TOOLS_MARKER)
         if (marker.isFile) return
-        if (!hasBundledTools(ctx)) {
-            Log.i(TAG, "no oc tools asset, skip")
+        val archive = toolsArchiveFile(ctx)
+        if (!archive.isFile) {
+            Log.i(TAG, "no oc tools archive, skip")
             return
         }
         synchronized(LOCK) {
             if (marker.isFile) return
             try {
-                BufferedInputStream(ctx.assets.open(TOOLS_ASSET), 1 shl 18).use { raw ->
-                    ZstdCompressorInputStream(raw).use { dec ->
-                        TarArchiveInputStream(dec).use { tar ->
-                            Log.i(TAG, "extracting oc tools: $TOOLS_ASSET")
-                            extract(tar, fs)
-                        }
-                    }
-                }
+                Log.i(TAG, "extracting oc tools: ${archive.name}")
+                extractArchive(archive, fs)
             } catch (e: IOException) {
                 Log.w(TAG, "oc tools layer failed: ${e.message}")
                 throw e
@@ -107,41 +178,14 @@ internal object RuntimeAssets {
         }
     }
 
-    private fun bundledAsset(ctx: Context): String? = ASSETS.firstOrNull {
-        try {
-            ctx.assets.open(it).close()
-            true
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    /** 解压内置 runtime；已解压时直接返回。 */
+    /** 解压 tar.zst 归档到 dest。 */
     @JvmStatic
     @Throws(IOException::class)
-    fun ensure(ctx: Context): File {
-        synchronized(LOCK) {
-            rootfs(ctx)?.let { return it }
-            val root = File(ctx.filesDir, "runtime-core")
-            // 上一次解压可能被系统杀掉，留下半成品和断掉的 symlink；先清干净再从头解。
-            deleteTree(root)
-            if (!root.mkdirs() && !root.isDirectory) throw IOException("cannot create $root")
-            val asset = bundledAsset(ctx) ?: throw IOException("no runtime asset")
-            Log.i(TAG, "extracting runtime: $asset")
-            try {
-                BufferedInputStream(ctx.assets.open(asset), 1 shl 18).use { raw ->
-                    val dec: InputStream =
-                        if (asset.endsWith(".zst")) ZstdCompressorInputStream(raw) else XZInputStream(raw)
-                    dec.use { TarArchiveInputStream(it).use { tar -> extract(tar, root) } }
-                }
-            } catch (e: Exception) {
-                // 不留下半个 rootfs，下一次启动可以重新解压。
-                deleteTree(root)
-                throw e
+    fun extractArchive(archive: File, dest: File) {
+        BufferedInputStream(FileInputStream(archive), 1 shl 18).use { raw ->
+            ZstdCompressorInputStream(raw).use { dec ->
+                TarArchiveInputStream(dec).use { tar -> extract(tar, dest) }
             }
-            File(root, MARKER).createNewFile()
-            Log.i(TAG, "runtime ready: " + File(root, "rootfs"))
-            return File(root, "rootfs")
         }
     }
 
@@ -154,8 +198,13 @@ internal object RuntimeAssets {
         val buf = ByteArray(1 shl 18)
         var entry: TarArchiveEntry? = tar.nextEntry
         while (entry != null) {
-            val e = entry!!
+            val e = entry
             val rel = normalizedEntryName(e.name)
+            if (rel == null) {
+                // 归档根目录条目（"." / "./" / 空路径），跳过
+                entry = tar.nextEntry
+                continue
+            }
             val out = File(dest, rel)
             when {
                 e.isDirectory -> {
@@ -165,7 +214,9 @@ internal object RuntimeAssets {
                 }
                 e.isLink -> {
                     // 硬链接：解压时直接链到目标；目标不可用时退化为复制。
-                    val target = File(dest, normalizedEntryName(e.linkName))
+                    val linkRel = normalizedEntryName(e.linkName)
+                        ?: throw IOException("unsafe tar link ${e.linkName}")
+                    val target = File(dest, linkRel)
                     out.parentFile?.mkdirs()
                     Files.deleteIfExists(out.toPath())
                     try {
@@ -203,15 +254,24 @@ internal object RuntimeAssets {
         }
     }
 
-    /** 纯词法校验 tar 条目路径：必须是相对路径且不含 `..` 段。 */
-    private fun normalizedEntryName(name: String): String {
+    /** 纯词法校验 tar 条目路径：必须是相对路径且不含 `..` 段；根目录条目返回 null。 */
+    private fun normalizedEntryName(name: String): String? {
         var n = name.replace('\\', '/')
         while (n.startsWith("./")) n = n.substring(2)
         n = n.trimStart('/')
-        if (n.isEmpty() || n.split('/').any { it == ".." }) {
+        if (n.isEmpty() || n == ".") return null
+        if (n.split('/').any { it == ".." }) {
             throw IOException("unsafe tar entry $name")
         }
         return n
+    }
+
+    /** 卸载运行时模块：清掉 files/runtime-core。 */
+    @JvmStatic
+    fun uninstall(ctx: Context) {
+        synchronized(LOCK) {
+            deleteTree(coreDir(ctx))
+        }
     }
 
     @JvmStatic

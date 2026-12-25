@@ -49,29 +49,17 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/check-opencode-latest.py
 
-      - name: Install zstd
-        run: sudo apt-get update -qq && sudo apt-get install -y zstd
-
-      - name: Fetch opencode runtime
-        run: python3 scripts/fetch-opencode.py
-
-      - name: Fetch bundled runtime (OC flavor)
-        run: python3 scripts/fetch-runtime.py
-
-      - name: Fetch Android toolchain (apk flavor)
-        run: python3 scripts/fetch-android-pack.py
-
       - name: Build debug APK
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleUiDebug :app:assembleOcDebug :app:assembleApkDebug --console=plain --stacktrace --no-daemon
+          ./gradlew :app:assembleDebug --console=plain --stacktrace --no-daemon
 
       - name: 16 KB check
         env:
           ANDROC_16KB_STRICT: "1"
         run: |
           python3 scripts/check-16kb.py \
-            app/build/outputs/apk/*/debug/*.apk
+            app/build/outputs/apk/debug/*.apk
 
       - name: Remove previous debug artifacts
         env:
@@ -85,6 +73,6 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: androc-debug
-          path: app/build/outputs/apk/*/debug/*.apk
+          path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 1

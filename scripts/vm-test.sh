@@ -52,13 +52,13 @@ fi
 
 case "$VARIANT" in
   ui)
-    TASK=":app:assembleUiDebug"
-    APK="app/build/outputs/apk/ui/debug/app-ui-debug.apk"
-    PKG="com.a2heng.androc.ui.debug"
+    TASK=":app:assembleDebug"
+    APK="app/build/outputs/apk/debug/app-debug.apk"
+    PKG="com.a2heng.androc.debug"
     ;;
   oc)
-    TASK=":app:assembleOcDebug"
-    APK="app/build/outputs/apk/oc/debug/app-oc-debug.apk"
+    TASK=":app:assembleDebug"
+    APK="app/build/outputs/apk/debug/app-debug.apk"
     PKG="com.a2heng.androc.debug"
     ;;
   *)
