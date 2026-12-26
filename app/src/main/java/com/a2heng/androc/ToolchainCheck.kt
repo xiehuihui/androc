@@ -20,18 +20,34 @@ object ToolchainCheck {
             . /opt/androc/env.sh 2>/dev/null;
             echo "JAVA_HOME=${'$'}{JAVA_HOME:-<未设置>}";
             echo "ANDROID_HOME=${'$'}{ANDROID_HOME:-<未设置>}";
-            if command -v java >/dev/null 2>&1; then java -version 2>&1 | head -1; echo JAVA_OK; else echo JAVA_FAIL; fi;
-            if command -v aapt2 >/dev/null 2>&1; then aapt2 version 2>&1 | head -1; echo AAPT2_OK; else echo AAPT2_FAIL; fi;
-            if command -v gradle >/dev/null 2>&1; then gradle --version 2>&1 | grep -E "Gradle |JVM" | head -2; echo GRADLE_OK; else echo GRADLE_FAIL; fi
+            check_version() {
+                tool=$1
+                pattern=$2
+                shift 2
+                # 先等命令退出，再筛选版本行，避免管道掩盖失败。
+                if output=$("$@" 2>&1) && version=$(printf '%s\n' "${'$'}output" | grep -m1 -E "${'$'}pattern"); then
+                    echo "${'$'}version"
+                else
+                    echo "${'$'}tool 版本检查失败"
+                    printf '%s\n' "${'$'}output" | head -3
+                    failed=1
+                fi
+            }
+            failed=0
+            check_version java '^(openjdk|java) version "[0-9]' java -version
+            check_version aapt2 'Android Asset Packaging Tool.*[0-9]' aapt2 version
+            check_version gradle '^Gradle [0-9]' gradle --version
+            echo "ANDROC_TOOLCHAIN_FAILED=${'$'}failed"
         """.trimIndent()
         val out = LocalRuntime.runInSandbox(app, cmd, 45_000, 16_000)
-        for (line in out.lines()) {
+        val ok = out.trimEnd().endsWith("\nANDROC_TOOLCHAIN_FAILED=0")
+        for (line in out.lineSequence()) {
+            if (line.startsWith("ANDROC_TOOLCHAIN_FAILED=")) continue
             if (line.isNotBlank()) {
                 AppLog.line("toolchain", line)
                 RuntimeStartProgress.log(line)
             }
         }
-        val ok = out.contains("JAVA_OK") && out.contains("AAPT2_OK") && out.contains("GRADLE_OK")
         if (ok) {
             RuntimeStartProgress.stage("Android 编译环境可用", 100)
         } else {

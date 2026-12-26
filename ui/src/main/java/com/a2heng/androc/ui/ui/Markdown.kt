@@ -291,7 +291,7 @@ private val inlinePattern = Regex(
 private val HTTP_LINK_RE = Regex("""^https?://""", RegexOption.IGNORE_CASE)
 
 /** 官方对齐：行内代码路径只有检查函数确认文件存在后才显示为可点链接。 */
-val LocalMarkdownPathChecker = compositionLocalOf<(suspend (String) -> Boolean)?> { null }
+val LocalMarkdownPathChecker = compositionLocalOf<(suspend (List<String>) -> Set<String>)?> { null }
 
 private fun isHttpLink(href: String): Boolean = HTTP_LINK_RE.containsMatchIn(href)
 
@@ -670,22 +670,14 @@ private fun MarkdownLines(
     // 对齐官方 code_paths：路径先做形状判断，再异步确认文件存在后才显示为链接/媒体卡片。
     val checkPath = LocalMarkdownPathChecker.current
     val candidates = remember(text) { markdownPathCandidates(text) }
-    var verifiedInline by remember(text) { mutableStateOf<Set<String>>(emptySet()) }
+    var verifiedInline by remember(text, checkPath) { mutableStateOf<Set<String>>(emptySet()) }
     LaunchedEffect(text, checkPath) {
         if (checkPath == null || candidates.isEmpty()) {
             verifiedInline = emptySet()
             return@LaunchedEffect
         }
-        val found = mutableSetOf<String>()
-        for (candidate in candidates) {
-            val exists = try {
-                checkPath(candidate.query)
-            } catch (_: Exception) {
-                false
-            }
-            if (exists) found += candidate.key
-        }
-        val result = found.toSet()
+        val existing = checkPath(candidates.map { it.query })
+        val result = candidates.filter { it.query in existing }.mapTo(mutableSetOf()) { it.key }
         if (verifiedInline != result) verifiedInline = result
     }
     // 一个文本块只用一个 SelectionContainer：以前每个 Markdown 行一个，
@@ -1169,8 +1161,9 @@ private data class PathCandidate(val key: String, val query: String)
  */
 private fun markdownPathCandidates(text: String): List<PathCandidate> {
     val out = mutableListOf<PathCandidate>()
+    val seen = mutableSetOf<String>()
     fun add(key: String, query: String = stripPathLineSuffix(key)) {
-        if (key.isNotBlank() && out.none { it.key == key }) out += PathCandidate(key, query)
+        if (key.isNotBlank() && seen.add(key)) out += PathCandidate(key, query)
     }
     if (text.contains('`')) {
         var fenced = false

@@ -172,6 +172,12 @@ curl -s -H "$H" "$B/local"
 
 ## 6. 真机验收与本地虚拟机
 
+同步与构建回归：
+
+- `./gradlew :ui:testDebugUnitTest :app:assembleDebug`。重点看 `MessageWindowTest` 和 `PathLookupTest`。在真机复测同一文本块下 198 个不同的同目录路径，清除该批查询缓存后每次只应列一次父目录。逐一对照文件名、目录类型和不存在项。
+- 保留 40 条已加载消息和更早记录的游标，断开事件流后新增 40、41、44 条原始记录，再恢复并上翻。按服务端顺序和 ID 核对完整历史、同 ID 文本增长、隐藏记录及错误卡。结束确认和 800ms 补拉都应保留。
+- 在已装 Android 组件的沙箱临时工程里，用 `build.sh . debug --version` 和 `build.sh . debug --androc-invalid-option` 验证成功与失败退出码，并检查两次日志。自检还要覆盖命令打印有效版本后非零退出、输出无有效版本两种失败。
+
 ### 真机 60 秒验收（统一 APK debug/release）
 
 | # | 操作 | 期望 |

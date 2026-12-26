@@ -17,6 +17,9 @@ bash ~/.config/opencode/skills/android-build/scripts/build.sh <项目目录> deb
 `buildToolsVersion 36.0.0` 和包内 `aapt2`，然后用包内 Gradle 直接启动
 GradleMain；项目不需要 `gradlew`。
 
+检查脚本退出码。Gradle 或日志写入失败都会返回非零值，构建日志在
+`$HOME/.cache/androc-build.log`。失败时先看日志定位原因，不能把上次遗留的 APK 当成新产物。
+
 产物：`<项目>/app/build/outputs/apk/debug/app-debug.apk`。
 
 ## 环境

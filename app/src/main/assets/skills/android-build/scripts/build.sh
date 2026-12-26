@@ -7,6 +7,8 @@
 # /usr/lib/jvm/java-21-openjdk。
 # The JVM needs the fixexec LD_PRELOAD shim; /opt/androc/env.sh exports it.
 set -eu
+# ash 和 bash 都支持 pipefail，tee 成功不能掩盖 Gradle 失败。
+set -o pipefail
 
 PROJECT="${1:-$PWD}"
 VARIANT="${2:-debug}"
@@ -91,7 +93,6 @@ echo "[android-build] gradle  : $GRADLE_HOME ${OFFLINE:-online}"
 
 BUILD_LOG="$HOME/.cache/androc-build.log"
 mkdir -p "$HOME/.cache" 2>/dev/null || true
-set +e
 "$JAVA_HOME/bin/java" \
   -Djava.io.tmpdir="$GRADLE_TMP" \
   -classpath "$GRADLE_MAIN" \
@@ -102,6 +103,3 @@ set +e
   -Pandroid.suppressUnsupportedCompileSdk=37 \
   -Pandroid.aapt2FromMavenOverride="$AAPT2" \
   "$TASK" 2>&1 | tee "$BUILD_LOG"
-RC=$?
-set -e
-exit $RC

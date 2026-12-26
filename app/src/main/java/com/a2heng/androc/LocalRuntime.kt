@@ -538,7 +538,7 @@ object LocalRuntime {
             pb.environment().clear()
             pb.environment().putAll(env)
             val p = pb.start()
-            val out = StringBuilder()
+            val out = StringBuffer()
             val t = Thread({
                 try {
                     BufferedReader(InputStreamReader(p.inputStream)).use { r ->
@@ -554,11 +554,10 @@ object LocalRuntime {
             t.isDaemon = true
             t.start()
             val done = p.waitFor(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
-            if (!done) {
-                p.destroyForcibly()
-                out.append("[timeout]\n")
-            }
-            return out.toString()
+            if (!done) p.destroyForcibly()
+            // 进程退出时最后几行可能还在管道中。子进程继承管道时也不能无限等待。
+            t.join(500)
+            return out.toString() + if (done) "" else "[timeout]\n"
         } catch (e: Exception) {
             return "error: $e"
         }

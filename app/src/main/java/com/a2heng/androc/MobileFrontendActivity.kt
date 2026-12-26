@@ -290,14 +290,17 @@ class MobileFrontendActivity : AppCompatActivity() {
                             if (ready) {
                                 RuntimeStartProgress.stage("OpenCode 已就绪（耗时 ${elapsed}s）", 90)
                                 RuntimeStartProgress.log("健康检查通过：$URL/api/info")
-                                try {
+                                val verified = try {
                                     ToolchainCheck.verify(ctx)
                                 } catch (t: Throwable) {
                                     RuntimeStartProgress.log(
                                         "Android 编译环境自检异常：${t.message ?: t.javaClass.simpleName}",
                                     )
+                                    false
                                 }
-                                RuntimeStartProgress.finish("全部就绪")
+                                RuntimeStartProgress.finish(
+                                    if (verified) "全部就绪" else "OpenCode 已就绪，Android 编译环境自检未通过",
+                                )
                             } else {
                                 RuntimeStartProgress.log(
                                     "${HEALTH_TIMEOUT_MS / 1000}s 内健康检查未通过，继续尝试连接…",

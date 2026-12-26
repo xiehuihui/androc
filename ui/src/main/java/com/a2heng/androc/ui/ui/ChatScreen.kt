@@ -1128,8 +1128,8 @@ fun ChatScreen(
     }
     val reasoningShown = reasoningView
 
-    val pathChecker: suspend (String) -> Boolean = remember(model, session.directory) {
-        { raw -> model.pathExists(raw, session.directory) }
+    val pathChecker: suspend (List<String>) -> Set<String> = remember(model, model.serverUrl, session.directory) {
+        { paths -> model.existingPaths(paths, session.directory) }
     }
     if (wide) {
         // 宽屏：详情做成右侧面板（聊天仍然可见），点另一张卡直接换内容

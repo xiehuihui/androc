@@ -99,7 +99,8 @@ debug 调试 API `127.0.0.1:42010`（均见 [`development.md`](development.md)�
 启动过程写入 `RuntimeStartProgress`（阶段、0–100 进度、最近 80 行日志，同时落 `AppLog`
 和 logcat tag `AndrocStart`）：登录页启动弹窗与「本机」面板实时显示进度条和日志，直到
 `/api/info` 健康检查通过、注入连接；已装 Android 编译环境时再由 `ToolchainCheck` 在 proot
-沙箱里 `source /opt/androc/env.sh` 检查 java / aapt2 / gradle，并把结果追加到日志后才算「全部就绪」。
+沙箱里加载 `/opt/androc/env.sh`，分别运行 java / aapt2 / gradle 的版本命令。
+三个命令都正常退出且版本输出可识别才报告「全部就绪」。自检失败会保留诊断，仍允许连接 OpenCode。
 同一服务重复 `onStartCommand`（服务线程仍在或 `LocalRuntime.running()`）直接返回，不重置进度。
 
 ## 3. 按需组件与包

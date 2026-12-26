@@ -11,7 +11,7 @@
 - 终端：bash、git、python3、node/npm、curl、tar/unzip、ripgrep（以 `command -v` 为准）；可以后台跑长任务。
 - OpenCode：会话、工具调用、skills；需要时按 skill 描述加载，不要预加载全部。
 - 网络：移动数据/Wi-Fi，`curl`/`git`/`npm` 可用；没有桌面浏览器。
-- apk 版额外有：JDK 21、Android SDK 36、Gradle 9.9、adb、aapt2、android-* skills、离线 Maven 缓存；用 `command -v java/adb/gradle` 确认。
+- 已装 Android 编译组件时可用 JDK、SDK、Gradle、aapt2 和 android-* skills。按需用 `java -version`、`aapt2 version`、`gradle --version` 检查退出码和版本输出。构建后确认脚本成功退出并核对本次产物。
 - MCP：只有用户配置了 server 才有；不要假设存在。
 
 # 做事

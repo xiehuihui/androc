@@ -937,7 +937,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var loadingOlderMessages by mutableStateOf(false)
         private set
     private var olderCursor: String? = null
-    private data class CachedMessages(val messages: List<Msg>, val cursor: String?)
+    private var messageHead: String? = null
+    private data class CachedMessages(val messages: List<Msg>, val cursor: String?, val head: String?)
     /** 每个打开过的会话的已加载消息，切回来不重新拉；最多 8 个。 */
     private val sessionMessageCache = mutableMapOf<String, CachedMessages>()
     /** 每个服务器最近一次的会话列表：切换服务器时先显示旧数据，再后台刷新。 */
@@ -1417,59 +1418,22 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putString("fs_dir_$id", p).apply()
     }
 
-    private data class PathExistsCache(val exists: Boolean, val isDirectory: Boolean, val at: Long)
-    private val pathExistsCache = mutableMapOf<String, PathExistsCache>()
+    private val pathLookup = PathLookup()
 
-    /**
-     * 对齐官方 code_paths：路径只有服务端确认存在才显示为链接。
-     * 命中缓存 60 秒、未命中 5 秒；用列父目录判断，不读取文件内容。
-     */
-    suspend fun pathExists(raw: String, baseDir: String = ""): Boolean =
-        resolveFsPathInfo(raw, baseDir)?.let { true } ?: false
-
-    /** 解析路径并检查它是文件还是文件夹（供链接点击时决定进预览还是文件页）。 */
-    suspend fun resolveFsPathInfo(raw: String, baseDir: String = ""): FsPathInfo? {
-        val target = resolveAssetPath(raw.trim(), baseDir) ?: return null
-        val normalized = collapseFsPath(target)
-        val isRoot = normalized == "/" || Regex("^[A-Za-z]:/?$").matches(normalized)
-        val compact = normalized.trimEnd('/')
-        if (compact.isEmpty() && !isRoot) return null
-        val now = System.currentTimeMillis()
-        pathExistsCache[compact]?.let { hit ->
-            val ttl = if (hit.exists) 60_000L else 5_000L
-            if (now - hit.at in 0..ttl) {
-                return if (hit.exists) FsPathInfo(compact, hit.isDirectory) else null
-            }
+    private suspend fun lookupPaths(queries: List<String>, baseDir: String): Map<String, FsPathInfo> {
+        val c = client
+        return pathLookup.lookup(queries, { resolveAssetPath(it, baseDir) }) { parent ->
+            checkNotNull(c).listDir(parent.ifEmpty { null }).second
         }
-        if (isRoot) {
-            pathExistsCache[compact] = PathExistsCache(true, true, now)
-            return FsPathInfo(if (normalized == "/") "/" else compact + "/", true)
-        }
-        val c = client ?: return null
-        val idx = compact.lastIndexOf('/')
-        val parent = when {
-            idx > 0 -> compact.substring(0, idx)
-            idx == 0 -> "/"
-            else -> ""
-        }
-        val name = compact.substringAfterLast('/')
-        if (name.isBlank()) return null
-        val parentQuery = if (parent.length == 2 && parent[1] == ':') "$parent/" else parent
-        val match = withContext(Dispatchers.IO) {
-            runCatching {
-                val (_, entries) = c.listDir(parentQuery.ifEmpty { null })
-                entries.firstOrNull { e ->
-                    val p = normPath(e.path).trimEnd('/')
-                    p == name || p.endsWith("/$name") || p == compact
-                }
-            }.getOrNull()
-        }
-        val exists = match != null
-        val isDir = match?.isDir == true
-        if (pathExistsCache.size > 512) pathExistsCache.clear()
-        pathExistsCache[compact] = PathExistsCache(exists, isDir, now)
-        return if (exists) FsPathInfo(compact, isDir) else null
     }
+
+    suspend fun existingPaths(queries: List<String>, baseDir: String = ""): Set<String> =
+        lookupPaths(queries, baseDir).keys
+
+    /** 点击和 Markdown 渲染共用路径补全、目录校验和缓存。 */
+    suspend fun resolveFsPathInfo(raw: String, baseDir: String = ""): FsPathInfo? =
+        lookupPaths(listOf(raw), baseDir)[raw]
+
     var fsRoot by mutableStateOf("")
     /** Windows 服务端探测到的盘符根（C:/、D:/…），POSIX 为空。 */
     var fsDrives by mutableStateOf<List<String>>(emptyList())
@@ -1868,8 +1832,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     private var eventJob: Job? = null
     private var reloadJob: Job? = null
-    /** 下一次消息刷新最早应该发生的时刻（0 = 没有排队的刷新）。 */
-    private var reloadAt = 0L
+    private var reload = MessageReload()
     /** 最近一次收到 SSE 字节（含心跳）的时间；用于判断连接是否半开。 */
     @Volatile
     private var lastEventAt = 0L
@@ -1978,6 +1941,10 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                     retried
                 }
                 // 文件路径跟着服务器走：切走前保存，切回来后恢复。
+                if (serverUrl != target || password != pwd) {
+                    if (current != null) closeSession()
+                    sessionMessageCache.clear()
+                }
                 if (serverUrl != target) {
                     if (serverUrl.isNotBlank()) {
                         fsStateByServer[serverUrl] = FsState(fsRootOverride, fsDir, homeDir)
@@ -1995,6 +1962,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 password = pwd
                 recentModel = loadRecentFor(target)
                 client = c
+                pathLookup.invalidate()
                 goLimits = null
                 goActivity = null
                 goUsageFetchedAt = 0L
@@ -2090,9 +2058,11 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         ConnectionService.stop(getApplication())
         eventJob?.cancel()
         eventJob = null
-        reloadJob?.cancel()
-        reloadJob = null
-        reloadAt = 0L
+        resetMessageRequests()
+        sessionMessageCache.clear()
+        messageHead = null
+        olderCursor = null
+        hasOlderMessages = false
         lastEventAt = 0L
         clearStreamGap()
         statusOverrides.clear()
@@ -2106,6 +2076,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         stopBackgroundShellWatches()
         backgroundShellStates = emptyMap()
         client = null
+        pathLookup.invalidate()
         connected = false
         connectionError = null
         lastError = null
@@ -2848,7 +2819,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         val c = client ?: return emptyList()
         return try {
             val list = withContext(Dispatchers.IO) { c.allMessages(sessionID, pageSize = 200) }
-            collapseMessages(list).asReversed()
+            list.filter(::visibleMessage).asReversed()
         } catch (_: Exception) {
             emptyList()
         }
@@ -2983,11 +2954,12 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         } else {
             session
         }
+        resetMessageRequests()
         val previousId = current?.id
         if (previousId != null && previousId != resolved.id) stopBackgroundShellWatches()
         current?.let { prev ->
+            saveMessageCache(prev.id)
             if (prev.id != resolved.id) {
-                saveMessageCache(prev.id)
                 if (fsDir.isNotBlank()) fsDirBySession[prev.id] = fsDir
             }
         }
@@ -3005,6 +2977,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         persistOpenSessions()
         val cached = sessionMessageCache[resolved.id]
         messages = applyRevertBoundary(cached?.messages ?: emptyList(), resolved.revertMessageID)
+        messageHead = cached?.head
         olderCursor = cached?.cursor
         hasOlderMessages = olderCursor != null
         loadingOlderMessages = false
@@ -3062,6 +3035,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun closeSession() {
         stopBackgroundShellWatches()
         saveMessageCache(current?.id)
+        resetMessageRequests()
+        messageHead = null
         current = null
         messages = emptyList()
         olderCursor = null
@@ -3081,7 +3056,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     private fun saveMessageCache(id: String?) {
         if (id.isNullOrBlank()) return
-        sessionMessageCache[id] = CachedMessages(messages, olderCursor)
+        sessionMessageCache[id] = CachedMessages(messages, olderCursor, messageHead)
         if (sessionMessageCache.size > 8) {
             val victim = sessionMessageCache.keys.firstOrNull { it != current?.id } ?: return
             sessionMessageCache.remove(victim)
@@ -3105,37 +3080,42 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         closeSession()
     }
 
-    /** 消息拉取代际：并发请求时只接受最新一次的结果，旧响应不能覆盖新内容。 */
-    private var messagesLoadGen = 0
-    /** 哪一代请求负责关掉「加载中」的转圈（silent 请求不管这个状态）。 */
-    private var messagesLoadingGen = 0
+    private var messageJob: Job? = null
+    private var olderJob: Job? = null
+
+    private fun resetMessageRequests() {
+        reloadJob?.cancel()
+        reloadJob = null
+        reload = MessageReload()
+        messageJob?.cancel()
+        messageJob = null
+        olderJob?.cancel()
+        olderJob = null
+        messagesLoading = false
+        loadingOlderMessages = false
+    }
 
     fun loadMessages(silent: Boolean = false) {
         val c = client ?: return
         val s = current ?: return
-        val gen = ++messagesLoadGen
-        viewModelScope.launch {
-            if (!silent) {
-                messagesLoading = true
-                messagesLoadingGen = gen
-            }
+        val anchor = messageHead
+        val atStart = messages
+        messageJob?.cancel()
+        reload.onFetchStarted()
+        if (!silent) messagesLoading = true
+        messageJob = viewModelScope.launch {
             try {
-                // 只拉最新一页（官方前端也是 20~40 条一页），再按 id 合并，
-                // 不会因为一次工具事件就重拉整个会话。
-                val page = withContext(Dispatchers.IO) {
-                    c.messagesPage(s.id, limit = 40, order = "desc")
+                val window = withContext(Dispatchers.IO) {
+                    readMessageWindow(anchor, revert = s.revertMessageID) { cursor ->
+                        c.messagesPage(s.id, cursor = cursor)
+                    }
                 }
-                // 会话切走了，或者已经有更新的一次请求：这次的结果作废
-                if (current?.id != s.id || gen != messagesLoadGen) return@launch
-                recordShellCompletions(page.messages)
-                val fresh = collapseMessages(page.messages).asReversed()
-                // 原地替换同 id 的消息，新消息追加到末尾；错误卡片保持在原来的位置。
-                val byId = fresh.associateBy { it.id }
-                val existing = messages.map { byId[it.id] ?: it }
-                val known = messages.map { it.id }.toHashSet()
-                val added = fresh.filterNot { it.id in known }
-                val merged = existing + added
-                val rendered = applyRevertBoundary(merged, current?.revertMessageID)
+                if (!isActive || client !== c || current?.id != s.id ||
+                    current?.revertMessageID != s.revertMessageID
+                ) return@launch
+                recordShellCompletions(window.rows)
+                val previous = applyRevertBoundary(messages, s.revertMessageID)
+                val rendered = mergeMessageWindow(previous, window, atStart)
                 // 只有「当前这一步」的 assistant 消息已经带上了思考/正文，才清掉流式内容；
                 // 用消息时间 >= 流式开始时间判断，避免拿上一步的消息误清，造成卡片消失/闪动。
                 // 只认「当前流式步骤」的那条 assistant 消息，避免拿上一步的消息误清/误留。
@@ -3173,14 +3153,17 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 autoBackgroundIfPending()
-                if (olderCursor == null || merged.size == fresh.size) {
-                    olderCursor = page.next
+                messageHead = window.head
+                if (!window.joined) {
+                    olderJob?.cancel()
+                    loadingOlderMessages = false
+                    olderCursor = window.next
                 }
                 hasOlderMessages = olderCursor != null
                 // 服务端没给会话存 model 时，从最后一条 assistant 消息里回填，
                 // 这样标题胶囊和会话列表的模型前缀都能显示出来。
                 if (current?.model == null) {
-                    merged.lastOrNull { it.isAssistant && it.model != null }?.model?.let { m ->
+                    rendered.lastOrNull { it.isAssistant && it.model != null }?.model?.let { m ->
                         current?.let { cur ->
                             current = cur.copy(model = m)
                             sessions = sessions.map { if (it.id == cur.id) it.copy(model = m) else it }
@@ -3188,12 +3171,16 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 if (!silent) lastError = friendlyError(e.message)
             } finally {
-                // 只有真正负责转圈的那次请求才能关掉它（避免旧请求把新请求的转圈关掉、
-                // 也避免非 silent 请求被更新的 silent 请求顶掉后转圈永远不消失）
-                if (gen == messagesLoadingGen) messagesLoading = false
+                if (isActive) {
+                    messagesLoading = false
+                    messageJob = null
+                    if (reload.pending) loadMessages(silent = true)
+                }
             }
         }
     }
@@ -3226,41 +3213,24 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         val s = current ?: return
         val cursor = olderCursor ?: return
         loadingOlderMessages = true
-        viewModelScope.launch {
+        olderJob = viewModelScope.launch {
             try {
-                val page = withContext(Dispatchers.IO) {
-                    c.messagesPage(s.id, limit = 40, cursor = cursor)
+                val window = withContext(Dispatchers.IO) {
+                    readMessageWindow(null, cursor) { next -> c.messagesPage(s.id, cursor = next) }
                 }
-                if (current?.id != s.id) return@launch
-                recordShellCompletions(page.messages)
-                val incoming = collapseMessages(page.messages).asReversed()
-                if (incoming.isEmpty()) {
-                    olderCursor = null
-                    hasOlderMessages = false
-                    return@launch
-                }
-                val ids = messages.map { it.id }.toHashSet()
-                messages = incoming.filterNot { it.id in ids } + messages
-                olderCursor = page.next
-                hasOlderMessages = page.next != null
+                if (!isActive || client !== c || current?.id != s.id || olderCursor != cursor) return@launch
+                recordShellCompletions(window.rows)
+                val ids = messages.mapTo(hashSetOf()) { it.id }
+                val incoming = window.rows.asReversed().filter { visibleMessage(it) && ids.add(it.id) }
+                messages = incoming + messages
+                olderCursor = window.next
+                hasOlderMessages = olderCursor != null
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 lastError = friendlyError(e.message)
             } finally {
-                loadingOlderMessages = false
-            }
-        }
-    }
-
-    private fun collapseMessages(list: List<Msg>): List<Msg> {
-        // 服务端返回的列表本身是权威顺序（desc），这里只做过滤，不再按 created 重排：
-        // 队列消息的 created 可能是入队时间，按时间排会把上一轮的工具挤到它后面，造成闪烁。
-        return list.filter {
-            when {
-                it.isUser -> true
-                it.isAssistant -> it.parts.isNotEmpty() || it.text.isNotBlank() || it.error != null
-                it.isCompaction -> it.text.isNotBlank() || it.error != null
-                it.isError -> true
-                else -> false
+                if (isActive) loadingOlderMessages = false
             }
         }
     }
@@ -3914,7 +3884,9 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 (sending || (current?.id?.let { it in activeIds } == true))
             ) {
                 delay(1200)
-                if (streamGap && current != null) loadMessages(silent = true)
+                if (streamGap && current != null && reload.onPoll(messageJob?.isActive == true)) {
+                    loadMessages(silent = true)
+                }
             }
             gapPollJob = null
         }
@@ -4061,7 +4033,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
         if (type.startsWith("form.")) {
             sessionID?.let { loadForms(it) }
-            if (current != null) loadForms(current!!.id)
+            current?.id?.takeIf { it != sessionID }?.let { loadForms(it) }
             return
         }
 
@@ -4129,6 +4101,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
         // 文件系统变化：只在文件页确实打开时，防抖刷新当前目录
         if (type == "filesystem.changed") {
+            pathLookup.invalidate()
             scheduleFsReload()
             return
         }
@@ -4213,7 +4186,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                         statusLine = ""
                         updateNetworkState(null)
                         clearTurnErrors()
-                        scheduleReload(immediate = true)
+                        scheduleReload(terminal = true)
                         refreshSessions()
                     }
                     "busy" -> {
@@ -4243,7 +4216,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                     .ifBlank { data.str("message") ?: "" }
                     .ifBlank { "服务器错误（无详情）" }
                 appendErrorMessage(sid, msg)
-                scheduleReload(immediate = true)
+                scheduleReload(terminal = true)
                 refreshSessions()
                 maybePauseEvents()
             }
@@ -4273,13 +4246,13 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                     (type == "session.idle" && data.str("outcome") != "failed")) {
                     clearTurnErrors()
                 }
-                scheduleReload(immediate = true)
+                scheduleReload(terminal = true)
                 refreshSessions()
                 // 服务端有时先发 idle、后落盘：稍后再补拉一次，最后一条消息不会丢
-                val idleSid = sid
+                val idleClient = client
                 viewModelScope.launch {
                     delay(800)
-                    if (current?.id == idleSid) scheduleReload(immediate = true)
+                    if (client === idleClient && current?.id == sid) scheduleReload(immediate = true)
                 }
             }
             "session.error" -> {
@@ -4293,7 +4266,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                     data.obj("info")?.obj("error")?.str("type"),
                 ).firstOrNull { !it.isNullOrBlank() } ?: "服务器错误（无详情）"
                 appendErrorMessage(sid, msg)
-                scheduleReload(immediate = true)
+                scheduleReload(terminal = true)
             }
             "session.message.content.updated", "session.message" -> scheduleReload()
             "session.usage.recorded", "session.usage.updated" -> {
@@ -4332,23 +4305,13 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun scheduleReload(immediate: Boolean = false) {
-        // 流式事件可能每几十毫秒一条：不能“取消上一个再等 450ms”，否则永远等不到。
-        // 用「最早截止时间」合并：普通 350ms、立即 80ms，新事件只把截止时间往前挪，绝不往后推。
-        val now = System.currentTimeMillis()
-        val due = now + if (immediate) 80 else 350
-        reloadAt = if (reloadAt == 0L) due else minOf(reloadAt, due)
-        if (reloadJob?.isActive == true) {
-            // 已在等待里：只有在截止时间被提前时才打断重来（剩余时间从 reloadAt 重新算）
-            if (immediate) reloadJob?.cancel() else return
-        }
+    private fun scheduleReload(immediate: Boolean = false, terminal: Boolean = false) {
+        val now = android.os.SystemClock.uptimeMillis()
+        val due = reload.schedule(now, immediate, terminal) ?: return
+        reloadJob?.cancel()
         reloadJob = viewModelScope.launch {
-            while (reloadAt != 0L) {
-                val wait = reloadAt - System.currentTimeMillis()
-                if (wait > 0) delay(wait)
-                reloadAt = 0L
-                loadMessages(silent = true)
-            }
+            delay(due - android.os.SystemClock.uptimeMillis())
+            if (reload.onDeadline(messageJob?.isActive == true)) loadMessages(silent = true)
         }
     }
 

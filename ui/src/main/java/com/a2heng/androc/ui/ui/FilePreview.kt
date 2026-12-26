@@ -233,8 +233,8 @@ fun FilePreviewContent(
             val baseDir = target?.baseDir?.takeIf { it.isNotBlank() }
                 ?: target?.path?.substringBeforeLast('/', "")
                 ?: ""
-            val pathChecker: suspend (String) -> Boolean = remember(model, baseDir) {
-                { raw -> model.pathExists(raw, baseDir) }
+            val pathChecker: suspend (List<String>) -> Set<String> = remember(model, model.serverUrl, baseDir) {
+                { paths -> model.existingPaths(paths, baseDir) }
             }
             CompositionLocalProvider(
                 LocalMarkdownPathChecker provides pathChecker,
