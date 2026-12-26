@@ -30,6 +30,11 @@ adb shell dumpsys gfxinfo com.example.app | grep -E "Janky|percentile"
 adb shell dumpsys meminfo com.example.app
 ```
 
+## 聊天与流式列表
+
+- 分开测量短会话和长会话，固定相同的消息、工具序列、显示档位与列数。分别记录消息合并、行布局计算、首字可见和结束确认耗时。桌面单元测试的计时不能代表手机帧率。
+- 验证只更新最后一条消息时，历史行的内容、顺序和键与完整重排一致。连续增量还要检查切换会话、断流重连和迟到回复，保证正文、思考及工具结果完整。
+
 ## 常见修复
 
 - 把磁盘/网络/JSON 工作移出主线程。

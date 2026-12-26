@@ -27,6 +27,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.produceIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -516,7 +517,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             val fresh = withContext(Dispatchers.IO) {
                 runCatching { c.goal(sessionID, directory) }.getOrNull()
             }
-            if (current?.id == sessionID) goal = fresh
+            if (client === c && current?.id == sessionID) goal = fresh
         }
     }
 
@@ -920,7 +921,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var liveReasoning by mutableStateOf("")
         private set
     /** 当前流式思考/正文所属的 assistant 消息 ID；换步时先清空，避免把上一步的内容带到下一行 */
-    private var liveAssistantID = ""
+    private var liveAssistantID by mutableStateOf("")
 
     /** 正在流式输出的 assistant 消息 id（空表示没有）；列表用它决定哪个 run 不拆行。 */
     val liveAssistantId: String get() = liveAssistantID
@@ -1842,9 +1843,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     /** SSE 断流/回前台后，当前回合的流式文本可能有缺口：先屏蔽增量，靠整页同步和全文结束事件补齐。 */
     private var streamGap = false
     private var gapPollJob: Job? = null
-    /** 回前台的 /session/active 读取可能和 SSE 状态事件交错，记录读取开始后的增量覆盖。 */
-    private var statusEpoch = 0L
-    private val statusOverrides = mutableMapOf<String, Pair<Long, Boolean>>()
+    private var activeSync: ActiveSessionSync? = null
 
     /** App 是否在前台（界面用来决定要不要做周期对账）。 */
     val inForeground: Boolean get() = appVisible
@@ -1962,6 +1961,12 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 password = pwd
                 recentModel = loadRecentFor(target)
                 client = c
+                activeSync?.cancel()
+                activeSync = ActiveSessionSync(
+                    viewModelScope,
+                    fetch = { withContext(Dispatchers.IO) { c.activeSessionIds() } },
+                    apply = ::applyActiveIds,
+                )
                 pathLookup.invalidate()
                 goLimits = null
                 goActivity = null
@@ -1989,7 +1994,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 retryJob?.cancel()
                 retryDelay = 5_000L
                 ConnectionService.start(getApplication())
-                refreshSessions()
+                refreshSessions(force = true)
                 loadPermissions()
                 loadMeta()
                 loadFeatureFlags()
@@ -2065,7 +2070,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         hasOlderMessages = false
         lastEventAt = 0L
         clearStreamGap()
-        statusOverrides.clear()
+        activeSync?.cancel()
+        activeSync = null
         backgroundedAt = 0L
         sessionsJob?.cancel()
         sessionsFilterJob?.cancel()
@@ -2707,47 +2713,25 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         ensureEventsRunning()
         val c = client ?: return
         val cur = current ?: return
+        val sync = activeSync ?: return
         viewModelScope.launch {
-            val startEpoch = statusEpoch
-            val active = withContext(Dispatchers.IO) {
-                runCatching { c.activeSessionIds() }.getOrNull()
-            } ?: return@launch
-            applyFetchedActive(active, startEpoch)
-            if (cur.id == current?.id && cur.id !in activeIds && sending) {
+            if (!sync.refresh() || client !== c || current?.id != cur.id) return@launch
+            if (cur.id !in activeIds && sending) {
                 sending = false
                 liveReasoningActive = false
                 statusLine = ""
                 clearStreamGap()
-                scheduleReload(immediate = true)
-            } else if (cur.id == current?.id && cur.id in activeIds && sending) {
-                // 兜底对账：SSE 还在但漏了结束/工具事件时，也能在几秒内补齐最新一页。
+                scheduleReload(terminal = true)
+            } else {
+                if (cur.id in activeIds) sending = true
                 scheduleReload()
             }
-            // 即使不是 sending，也补一次：可能刚好错过了最后一条消息
-            if (cur.id == current?.id && cur.id !in activeIds && !sending) scheduleReload()
         }
     }
 
     private fun noteActiveEvent(sid: String, active: Boolean) {
-        statusEpoch++
-        statusOverrides[sid] = statusEpoch to active
-        if (statusOverrides.size > 64) {
-            statusOverrides.entries.sortedBy { it.value.first }.take(statusOverrides.size - 64)
-                .forEach { statusOverrides.remove(it.key) }
-        }
+        activeSync?.noteEvent(sid, active)
         applyActiveIds(if (active) activeIds + sid else activeIds - sid)
-    }
-
-    /** 把 /session/active 的快照应用上；读取期间收到的 SSE 起停事件优先，不被旧快照覆盖。 */
-    private fun applyFetchedActive(fetched: Set<String>, startEpoch: Long) {
-        val merged = fetched.toMutableSet()
-        statusOverrides.forEach { (sid, value) ->
-            if (value.first > startEpoch) {
-                if (value.second) merged.add(sid) else merged.remove(sid)
-            }
-        }
-        statusOverrides.entries.removeAll { it.value.first <= startEpoch }
-        applyActiveIds(merged)
     }
 
     /**
@@ -2760,14 +2744,12 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val c = client ?: return
+        val sync = activeSync ?: return
         refreshSessions()
         viewModelScope.launch {
-            val startEpoch = statusEpoch
-            val active = withContext(Dispatchers.IO) {
-                runCatching { c.activeSessionIds() }.getOrNull()
-            }
-            if (active != null) {
-                applyFetchedActive(active, startEpoch)
+            val refreshed = sync.refresh()
+            if (client !== c) return@launch
+            if (refreshed) {
                 val cur = current
                 if (cur != null && cur.id !in activeIds) {
                     sending = false
@@ -2781,7 +2763,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                     sending = true
                 }
             }
-            loadMessages(silent = true)
+            if (reload.onPoll(messageJob?.isActive == true)) loadMessages(silent = true)
             loadInbox()
             refreshShells(current?.directory)
             loadGoal()
@@ -2835,19 +2817,22 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         val query = sessionsSearch
         val withArchived = sessionsWithArchived
         val gen = ++sessionsRefreshGen
+        val sync = activeSync ?: return
+        val revision = sync.revision
         sessionsJob = viewModelScope.launch {
             sessionsLoading = true
             try {
-                val (page, active) = withContext(Dispatchers.IO) {
+                val page = withContext(Dispatchers.IO) {
                     c.sessionListPage(
                         limit = 100,
                         search = query.takeIf { it.isNotBlank() },
                         archived = if (withArchived) null else false,
-                    ) to c.activeSessionIds()
+                    )
                 }
-                if (gen != sessionsRefreshGen) return@launch
+                if (client !== c || gen != sessionsRefreshGen) return@launch
+                val byId = allSessions.associateBy { it.id }
                 val all = page.sessions.sortedByDescending { it.updated }.map { fresh ->
-                    val old = allSessions.firstOrNull { it.id == fresh.id }
+                    val old = byId[fresh.id]
                     if (fresh.model == null && old?.model != null) fresh.copy(model = old.model) else fresh
                 }
                 allSessions = all
@@ -2857,7 +2842,6 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 val nextSessions = all.filter { it.parentID.isBlank() }
                 sessionsByServer[serverUrl] = nextSessions
                 if (nextSessions != sessions) sessions = nextSessions
-                applyActiveIds(active)
                 current?.let { cur ->
                     sessions.firstOrNull { it.id == cur.id }?.let { fresh ->
                         current = if (fresh.model == null && cur.model != null) fresh.copy(model = cur.model) else fresh
@@ -2867,6 +2851,9 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                     sessions.firstOrNull { it.id == old.id } ?: old
                 }
                 restoreOpenSessions()
+                // 列表读取期间若已有成功对账，直接复用；否则加入在途请求或发起一次。
+                if (sync.revision == revision) sync.refresh()
+                if (client !== c || gen != sessionsRefreshGen) return@launch
                 // 请求成功说明连接是好的：清掉之前瞬时失败留下的陈旧连接错误
                 if (connectionError != null) connectionError = null
             } catch (e: CancellationException) {
@@ -2989,17 +2976,17 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         clearNotice()
         clearStreamGap()
         sending = isActive(resolved.id)
-        queue = emptyList()
         goal = null
         lastError = null
         // 列表刷新时 updated 可能已经变了；记下这次打开的是谁，下面的异步只回填同一个会话。
         val openedID = resolved.id
+        val openedClient = client
         // 首帧就可能显示过期的 tokens：后台取一次单会话最新数据（和 /api/session 列表同结构）。
         viewModelScope.launch {
             val fresh = withContext(Dispatchers.IO) {
-                runCatching { client?.session(openedID) }.getOrNull()
+                runCatching { openedClient?.session(openedID) }.getOrNull()
             } ?: return@launch
-            if (current?.id != openedID) return@launch
+            if (client !== openedClient || current?.id != openedID) return@launch
             val cur = current ?: return@launch
             val merged = fresh.copy(
                 model = fresh.model ?: cur.model,
@@ -3016,7 +3003,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         // 让首帧先渲染（消息壳），再拉表单和队列，避免一次挤在同一帧。
         viewModelScope.launch {
             delay(120)
-            if (current?.id == resolved.id) {
+            if (client === openedClient && current?.id == resolved.id) {
                 loadForms(resolved.id)
                 loadInbox()
                 loadGoal(resolved.id, resolved.directory)
@@ -3024,7 +3011,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 if (!resolved.busy && resolved.idleAt > 0) {
                     runCatching {
                         withContext(Dispatchers.IO) {
-                            client?.markViewed(resolved.id, resolved.idleAt)
+                            openedClient?.markViewed(resolved.id, resolved.idleAt)
                         }
                     }
                 }
@@ -3084,6 +3071,10 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     private var olderJob: Job? = null
 
     private fun resetMessageRequests() {
+        inboxJob?.cancel()
+        inboxJob = null
+        inboxPending = false
+        queue = emptyList()
         reloadJob?.cancel()
         reloadJob = null
         reload = MessageReload()
@@ -3105,23 +3096,27 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         if (!silent) messagesLoading = true
         messageJob = viewModelScope.launch {
             try {
-                val window = withContext(Dispatchers.IO) {
-                    readMessageWindow(anchor, revert = s.revertMessageID) { cursor ->
+                val (window, prepared) = withContext(Dispatchers.IO) {
+                    val page = readMessageWindow(anchor, revert = s.revertMessageID) { cursor ->
                         c.messagesPage(s.id, cursor = cursor)
                     }
+                    page to mergeMessageWindow(applyRevertBoundary(atStart, s.revertMessageID), page, atStart)
                 }
                 if (!isActive || client !== c || current?.id != s.id ||
                     current?.revertMessageID != s.revertMessageID
                 ) return@launch
                 recordShellCompletions(window.rows)
-                val previous = applyRevertBoundary(messages, s.revertMessageID)
-                val rendered = mergeMessageWindow(previous, window, atStart)
+                // 上翻或 SSE 可能在网络请求期间改过列表，只有这时才需要在主线程重新合并。
+                val rendered = if (messages === atStart) prepared else {
+                    mergeMessageWindow(applyRevertBoundary(messages, s.revertMessageID), window, atStart)
+                }
                 // 只有「当前这一步」的 assistant 消息已经带上了思考/正文，才清掉流式内容；
                 // 用消息时间 >= 流式开始时间判断，避免拿上一步的消息误清，造成卡片消失/闪动。
                 // 只认「当前流式步骤」的那条 assistant 消息，避免拿上一步的消息误清/误留。
                 // 和官方 merge 一致：服务端副本只是流式文本的前缀（比我们已显示的短）时，
                 // 保留已经流式显示的内容，不能回退成更短的一段。
-                val liveMsg = if (liveAssistantID.isNotBlank())
+                val liveMsg = if (liveText.isEmpty() && liveReasoning.isEmpty()) null
+                else if (liveAssistantID.isNotBlank())
                     rendered.lastOrNull { it.isAssistant && it.id == liveAssistantID }
                 else
                     rendered.lastOrNull { it.isAssistant }
@@ -3139,7 +3134,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 // 消息与流式内容放在**同一个快照**里提交：否则中间会有一帧同时存在两张卡片，
                 // 下一帧流式卡片消失，看起来就是「卡片活了又死、上下间隙忽大忽小」。
                 androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
-                    messages = rendered
+                    if (rendered !== messages) messages = rendered
                     if (reasoningSettled) liveReasoning = ""
                     if (textSettled) liveText = ""
                 }
@@ -3267,68 +3262,26 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun sendPrompt(text: String, attachments: List<Attachment> = emptyList()) {
-        val c = client ?: return
-        val s = current ?: return
         if (text.isBlank() && attachments.isEmpty()) return
-        val busy = isActive(s.id)
-        val mode = if (!busy) "direct" else sendMode
-        lastError = null
-        ensureEventsRunning()
-        if (mode != "queue" && mode != "steer") {
-            sending = true
-            liveText = ""
-            liveReasoning = ""
-            liveAssistantID = ""
-            liveReasoningActive = false
-        }
-        val bodyText = text.ifBlank { if (attachments.isNotEmpty()) "请看这张图片" else "" }
-        viewModelScope.launch {
-            try {
-                // 有暂存回退时，发送新消息 = 确认回退（和官方 UI 一致）
-                if (s.revertMessageID.isNotBlank()) {
-                    withContext(Dispatchers.IO) { runCatching { c.commitRevert(s.id) } }
-                    current = current?.copy(revertMessageID = "")
-                }
-                when (mode) {
-                    "queue" -> {
-                        // 排队 / 引导都不改动 statusLine：用户已经知道消息进了队列，
-                        // 覆盖掉正在思考 / 正在使用工具的真实状态只会更乱。
-                        withContext(Dispatchers.IO) { c.prompt(s.id, bodyText, "queue", attachments) }
-                        delay(300)
-                        loadInbox()
-                    }
-                    "steer" -> {
-                        withContext(Dispatchers.IO) { c.prompt(s.id, bodyText, "steer", attachments) }
-                    }
-                    "interrupt" -> {
-                        withContext(Dispatchers.IO) {
-                            c.interrupt(s.id)
-                            delay(300)
-                            c.prompt(s.id, bodyText, null, attachments)
-                        }
-                    }
-                    else -> {
-                        withContext(Dispatchers.IO) { c.prompt(s.id, bodyText, null, attachments) }
-                        delay(350)
-                        loadMessages(silent = true)
-                    }
-                }
-                refreshSessions()
-            } catch (e: Exception) {
-                appendErrorMessage(s.id, e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
-                if (mode != "queue" && mode != "steer") sending = false
-            }
-        }
+        val body = text.ifBlank { "请看这张图片" }
+        deliver { id, mode -> prompt(id, body, mode, attachments) }
     }
 
     fun runCommand(name: String, text: String, attachments: List<Attachment> = emptyList()) {
+        deliver { id, mode -> runCommand(id, name, text, mode, attachments) }
+    }
+
+    private fun isCurrent(c: OcClient, s: SessionInfo) = client === c && current?.id == s.id
+
+    /** 普通消息和命令走同一条发送路径。切换聊天后请求仍送达原会话，回调不更新新页面。 */
+    private fun deliver(send: suspend OcClient.(String, String?) -> Unit) {
         val c = client ?: return
         val s = current ?: return
-        val busy = isActive(s.id)
-        val mode = if (!busy) "direct" else sendMode
+        val mode = if (isActive(s.id)) sendMode else "direct"
+        val queued = mode == "queue" || mode == "steer"
         lastError = null
         ensureEventsRunning()
-        if (mode != "queue" && mode != "steer") {
+        if (!queued) {
             sending = true
             liveText = ""
             liveReasoning = ""
@@ -3339,82 +3292,103 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             try {
                 if (s.revertMessageID.isNotBlank()) {
                     withContext(Dispatchers.IO) { runCatching { c.commitRevert(s.id) } }
-                    current = current?.copy(revertMessageID = "")
+                    if (isCurrent(c, s)) current = current?.copy(revertMessageID = "")
+                }
+                withContext(Dispatchers.IO) {
+                    if (mode == "interrupt") {
+                        c.interrupt(s.id)
+                        delay(300)
+                    }
+                    c.send(s.id, mode.takeIf { queued })
                 }
                 when (mode) {
                     "queue" -> {
-                        withContext(Dispatchers.IO) { c.runCommand(s.id, name, text, "queue", attachments) }
                         delay(300)
-                        loadInbox()
+                        if (isCurrent(c, s)) loadInbox()
                     }
-                    "steer" -> {
-                        withContext(Dispatchers.IO) { c.runCommand(s.id, name, text, "steer", attachments) }
-                    }
-                    "interrupt" -> {
-                        withContext(Dispatchers.IO) {
-                            c.interrupt(s.id)
-                            delay(300)
-                            c.runCommand(s.id, name, text, null, attachments)
+                    "steer", "interrupt" -> Unit
+                    else -> {
+                        delay(350)
+                        if (isCurrent(c, s) && reload.onPoll(messageJob?.isActive == true)) {
+                            loadMessages(silent = true)
                         }
                     }
-                    else -> {
-                        withContext(Dispatchers.IO) { c.runCommand(s.id, name, text, null, attachments) }
-                        delay(350)
-                        loadMessages(silent = true)
-                    }
                 }
-                refreshSessions()
+                if (client === c) refreshSessions()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                if (!isCurrent(c, s)) return@launch
                 appendErrorMessage(s.id, e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
-                if (mode != "queue" && mode != "steer") sending = false
+                if (!queued) sending = false
             }
         }
     }
 
+    private var inboxJob: Job? = null
+    private var inboxPending = false
+
+    /** 队列事件密集时只补读一次，旧请求不能把已撤回的内容放回队列。 */
     fun loadInbox() {
         val c = client ?: return
         val s = current ?: return
-        viewModelScope.launch {
-            try {
-                val list = withContext(Dispatchers.IO) { c.inbox(s.id) }
-                queue = list.filter { it.str("type") == "user" }.map {
-                    Queued(
-                        id = it.str("id") ?: "",
-                        text = it.obj("payload")?.str("text") ?: "",
-                        delivery = it.str("delivery") ?: "queue",
-                    )
+        if (inboxJob?.isActive == true) {
+            inboxPending = true
+            return
+        }
+        inboxJob = viewModelScope.launch {
+            do {
+                inboxPending = false
+                val list = try {
+                    withContext(Dispatchers.IO) { c.inbox(s.id) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
                 }
-                autoBackgroundIfPending()
-            } catch (_: Exception) {
-            }
+                if (!isCurrent(c, s)) return@launch
+                if (list != null && !inboxPending) {
+                    queue = list.filter { it.str("type") == "user" }.map {
+                        Queued(
+                            id = it.str("id") ?: "",
+                            text = it.obj("payload")?.str("text") ?: "",
+                            delivery = it.str("delivery") ?: "queue",
+                        )
+                    }
+                    autoBackgroundIfPending()
+                }
+            } while (inboxPending)
         }
     }
 
-    fun cancelQueued(id: String) {
-        val c = client ?: return
-        val s = current ?: return
-        viewModelScope.launch {
-            try {
-                withContext(Dispatchers.IO) { c.cancelInbox(s.id, id) }
-                queue = queue.filterNot { it.id == id }
-            } catch (e: Exception) {
-                lastError = friendlyError(e.message)
-            }
-        }
-    }
+    fun cancelQueued(id: String) = removeQueued(id, null)
 
-    /** 撤回排队消息：取消服务端队列项，成功后再把原文还给输入框。 */
-    fun withdrawQueued(id: String, onDone: (String) -> Unit) {
+    fun withdrawQueued(id: String, onDone: (String) -> Unit) = removeQueued(id, onDone)
+
+    /** 撤回编辑与取消共用服务端删除，只有撤回才需要恢复原文。 */
+    private fun removeQueued(id: String, restore: ((String) -> Unit)?) {
         val c = client ?: return
         val s = current ?: return
-        val item = queue.firstOrNull { it.id == id } ?: return
+        val item = queue.firstOrNull { it.id == id }
+        if (restore != null && item == null) return
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { c.cancelInbox(s.id, id) }
+                if (client !== c) return@launch
+                if (current?.id != s.id) {
+                    if (restore != null && item != null) {
+                        val lines = listOf(draft(s.id), item.text).filter { it.isNotBlank() }
+                        saveDraft(s.id, lines.joinToString("\n"))
+                    }
+                    return@launch
+                }
+                if (inboxJob?.isActive == true) inboxPending = true
                 queue = queue.filterNot { it.id == id }
-                onDone(item.text)
+                if (item != null) restore?.invoke(item.text)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                lastError = friendlyError(e.message)
+                if (isCurrent(c, s)) lastError = friendlyError(e.message)
             }
         }
     }
@@ -3437,6 +3411,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                     runCatching { c.interrupt(s.id) }
                     c.stageRevert(s.id, messageID, files)
                 }
+                if (!isCurrent(c, s)) return@launch
+                inboxJob?.cancel()
                 queue = emptyList()
                 liveText = ""
                 liveReasoning = ""
@@ -3447,8 +3423,10 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 if (text.isNotBlank()) pendingDraft = text
                 loadMessages(silent = true)
                 refreshSessions()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                lastError = "回退失败：" + (e.message ?: "")
+                if (isCurrent(c, s)) lastError = "回退失败：" + (e.message ?: "")
             }
         }
     }
@@ -3460,12 +3438,15 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { c.clearRevert(s.id) }
+                if (!isCurrent(c, s)) return@launch
                 current = current?.copy(revertMessageID = "")
                 sessions = sessions.map { if (it.id == s.id) it.copy(revertMessageID = "") else it }
                 loadMessages(silent = true)
                 refreshSessions()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                lastError = "撤销回退失败：" + (e.message ?: "")
+                if (isCurrent(c, s)) lastError = "撤销回退失败：" + (e.message ?: "")
             }
         }
     }
@@ -3478,12 +3459,15 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { c.commitRevert(s.id) }
+                if (!isCurrent(c, s)) return@launch
                 current = current?.copy(revertMessageID = "")
                 sessions = sessions.map { if (it.id == s.id) it.copy(revertMessageID = "") else it }
                 loadMessages(silent = true)
                 refreshSessions()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                lastError = "提交回退失败：" + (e.message ?: "")
+                if (isCurrent(c, s)) lastError = "提交回退失败：" + (e.message ?: "")
             }
         }
     }
@@ -3500,12 +3484,14 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.IO) { c.interrupt(s.id, resume = true) }
                 // 立刻对账：用户点了 Stop 就应该看到当前回合结束、Pending 被接着发上去。
                 delay(120)
-                if (current?.id == s.id) {
+                if (isCurrent(c, s)) {
                     loadInbox()
                     reconcileActiveState()
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                lastError = friendlyError(e.message)
+                if (isCurrent(c, s)) lastError = friendlyError(e.message)
             }
         }
     }
@@ -3789,11 +3775,12 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 val before = System.currentTimeMillis()
                 try {
                     c.events { lastEventAt = System.currentTimeMillis() }
-                        .collect { event ->
-                            lastEventAt = System.currentTimeMillis()
-                            // 还能收到事件 = 连接是活的，之前失败的提示已经过时
-                            if (connectionError != null) connectionError = null
-                            handleEvent(event)
+                        .produceIn(this)
+                        .consumeChatEvents { event, combined ->
+                            if (client === c) {
+                                if (connectionError != null) connectionError = null
+                                handleEvent(event, combined)
+                            }
                         }
                 } catch (cancel: CancellationException) {
                     throw cancel
@@ -3896,45 +3883,28 @@ class AppModel(app: Application) : AndroidViewModel(app) {
      * 把还在流式的思考放进「当前步骤」的消息 part 里（空 reasoning 就替换，没有就放最前），
      * 让卡片从第一帧起就在正确位置（shell 前面、同一行），而不是掉到最底部的流式区。
      */
-    fun displayMessage(msg: Msg): Msg {
-        // 没有当前步骤的 ID 时不要往上一步消息里塞，避免污染历史
-        if (!msg.isAssistant || liveReasoning.isBlank() || liveAssistantID.isBlank()) return msg
-        if (msg.id != liveAssistantID) return msg
+    fun displayMessage(msg: Msg, frozenReasoning: String? = null): Msg {
+        if (!msg.isAssistant || liveAssistantID.isBlank() || msg.id != liveAssistantID) return msg
+        val reasoning = frozenReasoning ?: liveReasoning
+        if (reasoning.isBlank()) return msg
         val index = msg.parts.indexOfFirst { it is Part.Reasoning }
-        if (index < 0) return msg.copy(parts = listOf(Part.Reasoning(liveReasoning)) + msg.parts)
+        if (index < 0) return msg.copy(parts = listOf(Part.Reasoning(reasoning)) + msg.parts)
         val existing = msg.parts[index] as Part.Reasoning
-        if (existing.text.isNotBlank()) return msg
+        if (existing.text.isNotBlank() && (existing.text.length >= reasoning.length ||
+            !reasoning.startsWith(existing.text) || msg.parts.count { it is Part.Reasoning } != 1)
+        ) return msg
         val parts = msg.parts.toMutableList()
-        parts[index] = Part.Reasoning(liveReasoning)
+        parts[index] = Part.Reasoning(reasoning)
         return msg.copy(parts = parts)
     }
 
-    /**
-     * 当前步骤的 assistant 消息里已经有思考时，底部流式卡就不再显示（只保留消息里那一张）。
-     * 两者都由同一个 messages 状态推导，所以切换不会出现“两张卡同时在”的中间帧。
-     */
-    val liveReasoningSettled: Boolean
-        get() {
-            if (liveAssistantID.isBlank()) return false
-            val msg = messages.lastOrNull { it.isAssistant && it.id == liveAssistantID } ?: return false
-            // 有文本：displayMessage 会把它放进消息网格 → 底部不再画
-            // 还没文本：消息里已有空 reasoning 占位卡 → 底部也不再画
-            if (liveReasoning.isNotBlank()) return true
-            return msg.parts.any { it is Part.Reasoning }
-        }
-
-    val liveTextSettled: Boolean
-        get() {
-            if (liveText.isBlank()) return false
-            val msg = if (liveAssistantID.isNotBlank())
-                messages.lastOrNull { it.isAssistant && it.id == liveAssistantID }
-            else
-                messages.lastOrNull { it.isAssistant }
-            if (msg == null) return false
-            val direct = msg.text.isNotBlank() && msg.text.take(40) == liveText.take(40)
-            val part = msg.parts.filterIsInstance<Part.Text>().any { it.text.isNotBlank() && it.text.take(40) == liveText.take(40) }
-            return direct || part
-        }
+    fun liveTextRemainder(text: String): String {
+        if (text.isBlank()) return ""
+        val msg = messages.lastOrNull {
+            it.isAssistant && (liveAssistantID.isBlank() || it.id == liveAssistantID)
+        } ?: return text
+        return remainingText(text, msg)
+    }
 
     /** 新的 assistant 消息开始：清掉上一步残留的流式内容，卡片不会重复上一行 */
     private fun resetLiveIfNewStep(assistantMessageID: String?) {
@@ -3945,7 +3915,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         liveText = ""
     }
 
-    private fun handleEvent(event: JsonObject) {
+    private fun handleEvent(event: JsonObject, combinedDelta: String?) {
         val rawType = event.str("type") ?: return
         if (rawType == "__error") {
             updateNetworkState("正在重连…")
@@ -3953,7 +3923,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
         // 新版服务端会给 durable 事件带聚合版本后缀，如 session.text.ended.1；
         // 统一去掉末尾的 .<数字>，避免只认旧名字导致整段事件被忽略。
-        val type = rawType.replace(Regex("\\.\\d+$"), "")
+        val type = eventName(rawType)
         // job 进度事件（带聚合后缀的已在上面剥掉）：直接更新列表，避免频繁全量拉取。
         if (type == "experimental.job.updated") {
             val info = (event.obj("data") ?: event.obj("properties"))?.obj("info") ?: event.obj("info")
@@ -3992,7 +3962,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             loadInbox()
             loadGoal()
             // 重连后补一次消息：断流期间可能漏掉了 delta/工具事件。
-            if (current != null) loadMessages(silent = true)
+            if (current != null && reload.onPoll(messageJob?.isActive == true)) loadMessages(silent = true)
             // 断流期间可能漏掉了「本轮结束」：按服务端的真实运行状态对账，
             // 否则界面会一直停在「运行中 / 同步中」。
             reconcileActiveState()
@@ -4059,7 +4029,9 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         if (type == "message.updated" || type == "message.part.updated" ||
             type == "message.part.removed" || type == "message.removed"
         ) {
-            scheduleReload()
+            val owner = data.str("sessionID") ?: data.obj("info")?.str("sessionID")
+                ?: data.obj("part")?.str("sessionID")
+            if (owner == null || owner == current?.id) scheduleReload()
             return
         }
 
@@ -4109,7 +4081,19 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         // 本地 runtime 的部分事件没有 sessionID；只有一个当前会话时按当前会话处理。
         val sid = sessionID ?: current?.id ?: return
 
-        if (current?.id != sid) return
+        if (current?.id != sid) {
+            // 其他会话只更新运行状态，不触碰当前聊天的流式内容和消息。
+            when (type) {
+                "session.execution.started" -> noteActiveEvent(sid, true)
+                "session.execution.succeeded", "session.execution.interrupted",
+                "session.execution.failed", "session.idle", "session.error" -> noteActiveEvent(sid, false)
+                "session.status" -> when (data.obj("status")?.str("type")) {
+                    "busy" -> noteActiveEvent(sid, true)
+                    "idle" -> noteActiveEvent(sid, false)
+                }
+            }
+            return
+        }
 
         when (type) {
             // 官方前端直接拿用户消息事件落一行：发送后立刻可见，不用等下一次整页刷新。
@@ -4127,7 +4111,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 if (liveText.isNotEmpty() && !liveText.endsWith("\n")) liveText += "\n"
             }
             "session.text.delta" -> {
-                if (!streamGap) liveText += data.str("delta") ?: ""
+                if (!streamGap) liveText += combinedDelta ?: data.str("delta") ?: ""
             }
             "session.text.ended" -> {
                 data.str("text")?.let { full ->
@@ -4143,7 +4127,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 scheduleReload(immediate = true)
             }
             "session.reasoning.delta" -> {
-                if (!streamGap) liveReasoning += data.str("delta") ?: ""
+                if (!streamGap) liveReasoning += combinedDelta ?: data.str("delta") ?: ""
             }
             "session.reasoning.ended" -> {
                 data.str("text")?.let { full ->
@@ -4209,6 +4193,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             }
             "session.execution.failed" -> {
                 sending = false
+                liveReasoningActive = false
                 noteActiveEvent(sid, false)
                 clearStreamGap()
                 statusLine = ""
@@ -4257,6 +4242,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             }
             "session.error" -> {
                 sending = false
+                liveReasoningActive = false
+                noteActiveEvent(sid, false)
                 clearStreamGap()
                 val msg = listOf(
                     data.str("message"),

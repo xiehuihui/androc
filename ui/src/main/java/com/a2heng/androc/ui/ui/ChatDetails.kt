@@ -65,7 +65,7 @@ import com.a2heng.androc.ui.data.Part
 import com.a2heng.androc.ui.data.rateLabel
 import kotlinx.coroutines.delay
 
-internal data class ReasoningView(val text: String, val live: Boolean, val rate: Double? = null)
+internal data class ReasoningView(val text: String, val assistantId: String? = null, val rate: Double? = null)
 
 /** 点开的状态类卡片：markdown 表示详情要按 Markdown 渲染（如上下文压缩摘要）。 */
 
@@ -730,7 +730,7 @@ fun SubagentScreen(
                         detail = "compact",
                         model = model,
                         baseDir = info?.directory.orEmpty(),
-                        onOpenReasoning = { reasoningView = ReasoningView(it, live = false) },
+                        onOpenReasoning = { reasoningView = ReasoningView(it) },
                         onOpenTool = { detailTool = it },
                         onOpenCard = { t, b, md -> cardView = CardView(t, b, md) },
                         onOpenSubagent = { tool ->

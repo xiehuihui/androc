@@ -175,9 +175,9 @@ fun ChatScreen(
     var pickModel by remember { mutableStateOf(false) }
     var pickAgent by remember { mutableStateOf(false) }
     var revertTarget by remember { mutableStateOf<Msg?>(null) }
-    var detailToolID by remember { mutableStateOf<String?>(null) }
-    // 思考详情：live 表示点的是底部流式区，内容要继续跟着 model.liveReasoning 更新
-    var reasoningView by remember { mutableStateOf<ReasoningView?>(null) }
+    var detailToolID by remember(session.id) { mutableStateOf<String?>(null) }
+    // 只有当前步骤的思考详情跟随增量，历史卡片保持静态。
+    var reasoningView by remember(session.id) { mutableStateOf<ReasoningView?>(null) }
     var cardView by remember { mutableStateOf<CardView?>(null) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -229,19 +229,19 @@ fun ChatScreen(
 
     // 不在底部时冻结 live 内容：否则新的文字会不断改变底部 item 的高度，
     // 把用户正在看的那一行顶下去。回到/滑到底部后自动解冻。
-    var frozenLive by remember(session.id) { mutableStateOf<Pair<String, String>?>(null) }
+    var frozenLive by remember(session.id) { mutableStateOf<FrozenLive?>(null) }
     // 流式内容每个 token 都会变；列表只需要知道「有没有」，布尔不变时整页不重组。
-    val hasLive by remember {
+    val hasLive by remember(session.id, model) {
         derivedStateOf {
             frozenLive != null || model.sending ||
                 model.liveText.isNotBlank() || model.liveReasoning.isNotBlank()
         }
     }
-    LaunchedEffect(atBottom, model.sending) {
+    LaunchedEffect(session.id, atBottom, model.sending) {
         when {
             !atBottom && frozenLive == null &&
                 (model.sending || model.liveText.isNotBlank() || model.liveReasoning.isNotBlank()) ->
-                frozenLive = model.liveText to model.liveReasoning
+                frozenLive = FrozenLive(model.liveAssistantId, model.liveText, model.liveReasoning)
             atBottom || !model.sending -> frozenLive = null
         }
     }
@@ -750,30 +750,19 @@ fun ChatScreen(
                                 }
                             },
                     ) {
-                        // 这些状态必须在 LazyColumn 外读取：LazyListScope 的 content 不是 @Composable 作用域。
-                        // 只读「有没有 live 内容」的布尔；具体的流式文本在 live item 内部读，
-                        // 这样每个 token 只重组那一项，不会把整页列表都标记为失效。
-                        // 流式文本每个 token 都会重组，消息列表没变时不重复分组
-                        val runs = remember(model.messages) {
-                            buildRuns(model.messages.asReversed())
-                        }
                         BoxWithConstraints(Modifier.fillMaxSize()) {
-                        val columns = capsuleColumns(
-                            model.detailLevel,
-                            if (simWidth > 0f) simWidth.dp else maxWidth,
-                        )
-                        val liveKey = remember(runs, model.liveAssistantId, model.sending) {
-                            liveRunKey(runs, model.liveAssistantId)
-                                ?: if (model.sending) {
-                                    runs.firstOrNull { run -> run.messages.any { it.isAssistant } }
-                                        ?.messages?.last()?.id
-                                } else {
-                                    null
-                                }
+                        val detail = model.detailLevel
+                        val columns = capsuleColumns(detail, if (simWidth > 0f) simWidth.dp else maxWidth)
+                        val messages = model.messages
+                        val liveId = model.liveAssistantId
+                        val sending = model.sending
+                        val split = remember(messages, liveId, sending) { historyEnd(messages, liveId, sending) }
+                        val prefix = messages.subList(0, split)
+                        val history = remember(session.id, prefix, columns, detail) {
+                            ChatHistory(prefix, columns, detail)
                         }
-                        // 行级 item：只按消息内容重建；滚动时 LazyColumn 逐行组合
-                        val rows = remember(runs, columns, model.detailLevel, liveKey) {
-                            chatRows(runs, columns, model.detailLevel, liveKey)
+                        val rows = remember(history, messages, liveId, sending) {
+                            history.withRecent(messages.subList(split, messages.size), liveId, sending)
                         }
                         LazyColumn(
                             state = listState,
@@ -788,11 +777,8 @@ fun ChatScreen(
                                     // 在 item 内部读流式文本：只有这一项会随 token 重组
                                     LiveBubble(
                                         model,
-                                        model.detailLevel,
-                                        text = frozenLive?.first ?: model.liveText,
-                                        reasoning = frozenLive?.second ?: model.liveReasoning,
+                                        text = frozenLive?.text ?: model.liveText,
                                         sending = frozenLive == null && model.sending,
-                                        onOpenReasoning = { reasoningView = ReasoningView(it, live = true) },
                                         onOpenPath = openPath,
                                     )
                                 }
@@ -837,7 +823,12 @@ fun ChatScreen(
                                         detail = model.detailLevel,
                                         baseDir = session.directory,
                                         onBackground = { model.backgroundCurrent() },
-                                        onOpenReasoning = { reasoningView = ReasoningView(it, live = false) },
+                                        frozenReasoning = frozenLive?.let { if (it.id == liveId) it.reasoning else "" },
+                                        onOpenReasoning = { text ->
+                                            val active = row is RunRow.Run && liveId.isNotBlank() &&
+                                                row.run.messages.any { it.id == liveId } && model.liveReasoning == text
+                                            reasoningView = ReasoningView(text, liveId.takeIf { active })
+                                        },
                                         onOpenTool = { detailToolID = it.toolID },
                                         onOpenPath = openPath,
                                         onOpenCard = { title, body, markdown ->
@@ -1119,13 +1110,6 @@ fun ChatScreen(
     val detailTool = detailToolID?.let { id ->
         detailToolMsg?.parts?.filterIsInstance<Part.Tool>()?.firstOrNull { it.toolID == id }
     }
-    // 流式思考：把最新内容持续写进状态，否则流式结束后会退回“点开那一刻”的旧内容
-    LaunchedEffect(model.liveReasoning, reasoningView?.live) {
-        val view = reasoningView ?: return@LaunchedEffect
-        if (view.live && model.liveReasoning.isNotBlank()) {
-            reasoningView = view.copy(text = model.liveReasoning)
-        }
-    }
     val reasoningShown = reasoningView
 
     val pathChecker: suspend (List<String>) -> Set<String> = remember(model, model.serverUrl, session.directory) {
@@ -1148,7 +1132,7 @@ fun ChatScreen(
         }
         reasoningShown?.let { view ->
             SideDetailPane(onDismiss = { reasoningView = null }) { close ->
-                ReasoningDetailCard(view.text, view.live, close, detail = model.detailLevel, rate = view.rate)
+                ChatReasoningDetail(model, view, close)
             }
         }
         cardView?.let { card ->
@@ -1176,7 +1160,7 @@ fun ChatScreen(
         }
         reasoningShown?.let { view ->
             DetailOverlay(onDismiss = { reasoningView = null }) { close ->
-                ReasoningDetailCard(view.text, view.live, close, detail = model.detailLevel, rate = view.rate)
+                ChatReasoningDetail(model, view, close)
             }
         }
         cardView?.let { card ->
@@ -2080,7 +2064,29 @@ private fun ComposerAction(
     }
 }
 
-/** 思考详情打开时记住来源：live 表示底部流式区，内容要继续跟着 model.liveReasoning 长。 */
+private data class FrozenLive(val id: String, val text: String, val reasoning: String)
+
+/** 把逐字变化的状态限制在已打开的详情内，换步后不串入下一段思考。 */
+@Composable
+private fun ChatReasoningDetail(model: AppModel, view: ReasoningView, close: () -> Unit) {
+    var content by remember(view) { mutableStateOf(view.text) }
+    val id = view.assistantId
+    if (id != null) {
+        LaunchedEffect(view) {
+            snapshotFlow {
+                val live = if (model.liveAssistantId == id) model.liveReasoning else ""
+                live.ifBlank {
+                    model.messages.lastOrNull { it.id == id }?.parts
+                        ?.filterIsInstance<Part.Reasoning>()?.singleOrNull()?.text.orEmpty()
+                }
+            }.collect { latest ->
+                if (latest.length > content.length && latest.startsWith(content)) content = latest
+            }
+        }
+    }
+    ReasoningDetailCard(content, id != null && id == model.liveAssistantId, close,
+        detail = model.detailLevel, rate = view.rate)
+}
 
 @Composable
 private fun RevertOptionRow(

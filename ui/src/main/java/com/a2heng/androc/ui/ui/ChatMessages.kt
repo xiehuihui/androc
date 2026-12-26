@@ -193,8 +193,9 @@ internal fun chatRows(
     columns: Int,
     detail: String,
     liveRunKey: String?,
+    summaryStart: Int = 0,
 ): List<RunRow> {
-    if (detail == "none") return noneRows(runs)
+    if (detail == "none") return noneRows(runs, summaryStart)
     return runs.flatMap { run ->
         val key = run.messages.last().id
         val plain = run.messages.all {
@@ -213,10 +214,10 @@ internal fun chatRows(
  * 「无」档的行序列：整体摊平，工具/思考的统计跨 run 合并成一行。
  * 正在流式的 run 也放进同一条流里：统计行只会原地累加，不会先出现两行再突然并成一行。
  */
-private fun noneRows(runs: List<MsgRun>): List<RunRow> {
+private fun noneRows(runs: List<MsgRun>, summaryStart: Int): List<RunRow> {
     val out = mutableListOf<RunRow>()
     val entries = mutableListOf<PartEntry>()
-    var seq = 0
+    var seq = summaryStart
     fun flush() {
         if (entries.isEmpty()) return
         noneSegments(entries.map { it.part }, "").forEach { seg ->
@@ -252,6 +253,43 @@ private fun noneRows(runs: List<MsgRun>): List<RunRow> {
     return out.reversed()
 }
 
+/** 历史分界放在完整的用户行或错误行之后，不把相邻的助手卡片拆开。 */
+internal fun historyEnd(messages: List<Msg>, liveId: String, sending: Boolean): Int {
+    val live = if (liveId.isNotBlank()) messages.indexOfLast { it.id == liveId } else -1
+    val end = when {
+        live >= 0 -> live
+        sending -> messages.indexOfLast { it.isAssistant }.takeIf { it >= 0 } ?: messages.size
+        else -> messages.size
+    }
+    for (i in end - 1 downTo 0) {
+        if (!messages[i].isAssistant || messages[i].error != null) return i + 1
+    }
+    return 0
+}
+
+/** 只缓存当前屏幕的一份历史布局，列数、档位和历史内容任一变化就重算。 */
+internal class ChatHistory(messages: List<Msg>, private val columns: Int, private val detail: String) {
+    private val rows = chatRows(buildRuns(messages.asReversed()), columns, detail, null)
+    private val summaries = if (detail == "none") {
+        rows.count { it is RunRow.NoneBody || it is RunRow.NoneInfo }
+    } else 0
+
+    fun withRecent(messages: List<Msg>, liveId: String, sending: Boolean): List<RunRow> {
+        if (messages.isEmpty()) return rows
+        val runs = buildRuns(messages.asReversed())
+        val liveKey = liveRunKey(runs, liveId) ?: if (sending) {
+            runs.firstOrNull { run -> run.messages.any { it.isAssistant } }?.messages?.last()?.id
+        } else null
+        val recent = chatRows(runs, columns, detail, liveKey, summaries)
+        if (rows.isEmpty()) return recent
+        // LazyColumn 只取当前可见的行，避免每次工具进度变化都复制历史数组。
+        return object : AbstractList<RunRow>() {
+            override val size = recent.size + rows.size
+            override fun get(index: Int) = if (index < recent.size) recent[index] else rows[index - recent.size]
+        }
+    }
+}
+
 /** 正在流式输出的那个 run 的 key（没有就是 null），它不参与扁平化。 */
 internal fun liveRunKey(runs: List<MsgRun>, liveAssistantID: String): String? {
     if (liveAssistantID.isBlank()) return null
@@ -260,8 +298,6 @@ internal fun liveRunKey(runs: List<MsgRun>, liveAssistantID: String): String? {
 }
 
 internal fun buildRuns(messages: List<Msg>): List<MsgRun> {
-    fun hasText(msg: Msg) = msg.parts.any { it is Part.Text } || (msg.parts.isEmpty() && msg.text.isNotBlank())
-
     val out = mutableListOf<MsgRun>()
     var run = mutableListOf<Msg>()
     var runParts = 0
@@ -838,6 +874,7 @@ internal fun AssistantRunItem(
 @Composable
 internal fun ChatRowContent(
     row: RunRow,
+    frozenReasoning: String?,
     model: AppModel,
     detail: String,
     baseDir: String,
@@ -915,7 +952,7 @@ internal fun ChatRowContent(
             val run = row.run
             if (run.messages.size == 1) {
                 MessageItem(
-                    msg = model.displayMessage(run.messages[0]),
+                    msg = model.displayMessage(run.messages[0], frozenReasoning),
                     detail = detail,
                     model = model,
                     baseDir = baseDir,
@@ -929,7 +966,7 @@ internal fun ChatRowContent(
                 )
             } else {
                 AssistantRunItem(
-                    messages = run.messages.map { model.displayMessage(it) },
+                    messages = run.messages.map { model.displayMessage(it, frozenReasoning) },
                     detail = detail,
                     model = model,
                     baseDir = baseDir,
@@ -1010,36 +1047,15 @@ private fun Footer(msg: Msg) {
 @Composable
 internal fun LiveBubble(
     model: AppModel,
-    detail: String,
-    text: String = model.liveText,
-    reasoning: String = model.liveReasoning,
-    sending: Boolean = model.sending,
-    onOpenReasoning: (String) -> Unit = {},
+    text: String,
+    sending: Boolean,
     onOpenPath: ((String) -> Unit)? = null,
 ) {
     Column(Modifier.fillMaxWidth()) {
-        // 不再单独画「流式思考卡」：思考卡只从消息网格里出（displayMessage 会补进去），
-        // 避免它先在末尾新起一行、随后又跳进上一行的抖动。
-        val showLiveReasoning = false
-        if (showLiveReasoning) {
-            // 和消息网格一样留 2dp 上下内边距：卡片从流式区移进消息时总高度不变（否则会跳 14px）
-            Box(Modifier.fillMaxWidth().padding(vertical = 1.dp)) {
-            // 和消息网格同一套列数：小/中/大随宽度自动，横屏自动增加列
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val gap = 3.dp
-                val columns = capsuleColumns(detail, maxWidth)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    Box(Modifier.weight(1f)) {
-                        ReasoningBlock(reasoning, detail, live = true, onOpenReasoning = onOpenReasoning)
-                    }
-                    repeat(columns - 1) { Spacer(Modifier.weight(1f)) }
-                }
-            }
-            }
-        }
-        if (text.isNotBlank() && !model.liveTextSettled) {
-            // 和消息网格里同一套留白：正文从流式区搬进消息时高度不跳
-            AssistantTextBlock(text, onOpenPath)
+        // 思考卡只从消息网格中出，底部不订阅逐字变化的思考内容。
+        val remaining = model.liveTextRemainder(text)
+        if (remaining.isNotBlank()) {
+            AssistantTextBlock(remaining, onOpenPath)
         } else if (sending) {
             // 重试/网络抖动只在这里显示，不占消息列表：位置固定，不会把上面的卡片顶来顶去。
             // 左边是正常状态（思考中 / 第 N 步 / 执行工具），右边是尝试性的网络状态。

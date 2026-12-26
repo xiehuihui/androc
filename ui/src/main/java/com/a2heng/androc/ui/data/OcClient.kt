@@ -88,6 +88,7 @@ class OcClient(
     ): Response {
         var attempt = 0
         while (true) {
+            currentCoroutineContext().ensureActive()
             try {
                 val call = http.newCall(req)
                 call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)
@@ -96,6 +97,7 @@ class OcClient(
                     val retryAfter = resp.header("Retry-After")
                         ?.toLongOrNull()?.times(1000)?.coerceIn(200L, 10_000L)
                     resp.close()
+                    currentCoroutineContext().ensureActive()
                     val wait = retryAfter ?: backoff(attempt)
                     onRetry?.invoke(attempt + 1, resp.code, "HTTP ${resp.code}")
                     delay(wait)
@@ -105,6 +107,7 @@ class OcClient(
                 if (attempt > 0) onRetryEnd?.invoke()
                 return resp
             } catch (e: IOException) {
+                currentCoroutineContext().ensureActive()
                 // 超时说明连接多半已经死了：只再试一次，别让界面等上几分钟
                 val maxAttempts = if (e is java.net.SocketTimeoutException) minOf(1, maxRetries) else maxRetries
                 if (attempt >= maxAttempts) {
@@ -127,7 +130,10 @@ class OcClient(
 
     suspend fun get(path: String, maxRetries: Int = MAX_RETRIES): JsonElement {
         val resp = execute(request(path).get().build(), maxRetries = maxRetries)
-        return resp.use { readJson(it) }
+        return resp.use {
+            currentCoroutineContext().ensureActive()
+            readJson(it)
+        }
     }
 
     suspend fun post(
@@ -211,8 +217,8 @@ class OcClient(
 
     /** 真正在跑的会话：/api/session/active 返回 { data: { ses_x: {type:"running"} } } */
     suspend fun activeSessionIds(): Set<String> {
-        val body = get("/api/session/active") as? JsonObject ?: return emptySet()
-        val data = body["data"] as? JsonObject ?: return emptySet()
+        val body = get("/api/session/active") as? JsonObject
+        val data = body?.obj("data") ?: throw IOException("会话运行状态响应不完整")
         return data.keys
     }
 
@@ -243,11 +249,9 @@ class OcClient(
             }
             if (!type.isNullOrBlank()) append("&type=").append(urlEncode(type))
         }
-        val body = get("/api/session/$sessionID/message$query") as? JsonObject
-            ?: return MessagesPage(emptyList(), null)
-        val data = body.arr("data").mapNotNull { (it as? JsonObject)?.let(::parseMessage) }
-        val cursorObj = body.obj("cursor")
-        return MessagesPage(data, cursorObj?.str("next"))
+        val body = get("/api/session/$sessionID/message$query")
+        currentCoroutineContext().ensureActive()
+        return parseMessagePage(body)
     }
 
     /** 完整历史：从最新一页开始，按 cursor.next 一页页往前翻（上限 20 页，防死循环）。 */

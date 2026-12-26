@@ -2,6 +2,41 @@ package com.a2heng.androc.ui.data
 
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import java.io.IOException
+
+/** 缺少必要字段不能当成空历史，否则一次坏响应就会清除已确认的窗口。 */
+internal fun parseMessagePage(body: JsonElement): MessagesPage {
+    val page = body as? JsonObject ?: throw IOException("消息页格式错误")
+    val data = page["data"] as? JsonArray ?: throw IOException("消息页缺少记录")
+    val rows = data.map { element ->
+        val row = element as? JsonObject ?: throw IOException("消息记录格式错误")
+        if (row.str("id").isNullOrBlank() || row.str("type").isNullOrBlank()) {
+            throw IOException("消息缺少标识或类型")
+        }
+        parseMessage(row)
+    }
+    return MessagesPage(rows, page.obj("cursor")?.str("next"))
+}
+
+/** 服务端正文可能只是流式正文的前缀，前 40 字相同不能证明已经全部落盘。 */
+internal fun remainingText(live: String, msg: Msg): String {
+    var offset = 0
+    for (part in msg.parts) {
+        if (part !is Part.Text || part.text.isEmpty()) continue
+        if (live.startsWith(part.text, offset)) {
+            offset += part.text.length
+            if (offset == live.length) return ""
+        } else if (part.text.startsWith(live) && offset == 0) {
+            return ""
+        }
+    }
+    if (offset > 0) return live.substring(offset)
+    if (msg.text.isBlank()) return live
+    return if (msg.text.startsWith(live)) "" else live.removePrefix(msg.text)
+}
 
 internal fun visibleMessage(msg: Msg): Boolean = when {
     msg.isUser || msg.isError -> true
@@ -69,6 +104,28 @@ internal fun mergeMessageWindow(
     window: MessageWindow,
     atStart: List<Msg> = previous,
 ): List<Msg> {
+    // 高频路径：整页与已显示的末尾逐条对齐。内容不变就直接复用原列表，
+    // 只变更了同 ID 的工具或正文时也只替换变更行。错位或跨页则走通用合并。
+    val rows = window.rows
+    if (window.joined && rows.size <= previous.size) {
+        var changed: ArrayList<Msg>? = null
+        var aligned = true
+        for (i in rows.indices) {
+            val index = previous.lastIndex - i
+            val old = previous[index]
+            val fresh = rows[i]
+            if (old.id != fresh.id || !visibleMessage(fresh)) {
+                aligned = false
+                break
+            }
+            if (old != fresh) {
+                if (changed == null) changed = ArrayList(previous)
+                changed[index] = fresh
+            }
+        }
+        if (aligned) return changed ?: previous
+    }
+
     val positions = mutableMapOf<String, Int>()
     val fresh = window.rows.asReversed().filter {
         visibleMessage(it) && positions.putIfAbsent(it.id, positions.size) == null
