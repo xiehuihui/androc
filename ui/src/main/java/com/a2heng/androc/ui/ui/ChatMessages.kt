@@ -20,6 +20,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Surface
@@ -983,14 +984,17 @@ internal fun ChatRowContent(
 }
 
 @Composable
-private fun AssistantText(text: String, onOpenPath: ((String) -> Unit)? = null) {    if (text.isBlank()) return
-    MarkdownText(
-        text,
-        Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp),
-        onOpenPath = onOpenPath,
-    )
+private fun AssistantText(text: String, onOpenPath: ((String) -> Unit)? = null) {
+    if (text.isBlank()) return
+    val modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
+    val plain = remember(text) { plainMarkdownParagraph(text) }
+    if (plain != null) {
+        SelectionContainer(modifier) {
+            Text(plain, style = MiuixTheme.textStyles.body1, modifier = Modifier.padding(vertical = 1.dp))
+        }
+    } else {
+        MarkdownText(text, modifier, onOpenPath = onOpenPath)
+    }
 }
 
 /**

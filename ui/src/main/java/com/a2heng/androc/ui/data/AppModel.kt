@@ -14,6 +14,7 @@ import com.a2heng.androc.ui.ConnectionService
 import com.a2heng.androc.ui.OverlayBubble
 import com.a2heng.androc.ui.ServerModelHost
 import com.a2heng.androc.ui.ServerModelWriter
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -3116,10 +3117,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 // 和官方 merge 一致：服务端副本只是流式文本的前缀（比我们已显示的短）时，
                 // 保留已经流式显示的内容，不能回退成更短的一段。
                 val liveMsg = if (liveText.isEmpty() && liveReasoning.isEmpty()) null
-                else if (liveAssistantID.isNotBlank())
-                    rendered.lastOrNull { it.isAssistant && it.id == liveAssistantID }
-                else
-                    rendered.lastOrNull { it.isAssistant }
+                else rendered.liveAssistant(liveAssistantID)
                 val fetchedText = liveMsg?.let { msg ->
                     msg.parts.filterIsInstance<Part.Text>().joinToString("") { it.text }
                         .ifBlank { msg.text }
@@ -3898,11 +3896,12 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         return msg.copy(parts = parts)
     }
 
+    // 新步骤还没有落盘时，未命中也要复用。只有消息窗口或步骤变化才需要重新查找。
+    private val persistedLiveAssistant by derivedStateOf { messages.liveAssistant(liveAssistantID) }
+
     fun liveTextRemainder(text: String): String {
         if (text.isBlank()) return ""
-        val msg = messages.lastOrNull {
-            it.isAssistant && (liveAssistantID.isBlank() || it.id == liveAssistantID)
-        } ?: return text
+        val msg = persistedLiveAssistant ?: return text
         return remainingText(text, msg)
     }
 

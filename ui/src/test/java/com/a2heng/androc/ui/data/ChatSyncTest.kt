@@ -14,6 +14,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ChatSyncTest {
+    @Test fun missingLiveStepNeverUsesAnEarlierReply() {
+        val earlier = Msg("old", "assistant", 1L, text = "相同开头")
+        val user = Msg("user", "user", 2L)
+        val new = Msg("new", "assistant", 3L, text = "相同")
+        val history = listOf(earlier, user)
+        assertNull(history.liveAssistant("new"))
+        assertNull(history.liveAssistant("user"))
+        assertSame(earlier, history.liveAssistant(""))
+        val updated = history + new
+        assertSame(new, updated.liveAssistant("new"))
+        assertSame(earlier, updated.liveAssistant("old"))
+        assertSame(new, updated.liveAssistant(" "))
+        assertEquals("开头", remainingText("相同开头", updated.liveAssistant("new")!!))
+    }
+
     @Test fun oneActiveReadAndLastEventWins() = runBlocking {
         val response = CompletableDeferred<Set<String>>()
         val applied = mutableListOf<Set<String>>()

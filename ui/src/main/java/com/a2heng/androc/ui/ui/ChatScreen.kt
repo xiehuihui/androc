@@ -104,6 +104,7 @@ import androidx.navigationevent.compose.NavigationEventHandler
 import androidx.navigationevent.NavigationEventTransitionState
 import androidx.navigationevent.NavigationEventInfo
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -307,13 +308,14 @@ fun ChatScreen(
     val pendingPermissions = model.permissions.filter { it.sessionID == session.id }
     val pendingForms = model.forms.filter { it.sessionID == session.id }
     // 通过 API 新建的会话在服务端没有 model 字段，从最后一条 assistant 消息里补
-    val effectiveModel = session.model ?: model.messages.lastOrNull { it.model != null }?.model
+    val messages = model.messages
+    val effectiveModel = session.model ?: remember(messages) { messages.lastOrNull { it.model != null }?.model }
     val isGoModel = effectiveModel?.providerID == "opencode-go"
     val goMonthly = if (isGoModel) model.goLimits?.go?.monthly else null
     LaunchedEffect(isGoModel, session.id) {
         if (isGoModel) model.loadGoUsage(session.directory)
     }
-    val lastTokens = model.messages.lastOrNull { it.isAssistant && it.tokens != null }?.tokens
+    val lastTokens = remember(messages) { messages.lastOrNull { it.isAssistant && it.tokens != null }?.tokens }
     // 命中率直接取服务端会话级汇总（与会话列表同源）；不再用本页消息临时拼一个数，
     // 否则列表里已经是新值、底栏还停在旧口径。
     val aggregateTokens = session.tokens
@@ -753,16 +755,29 @@ fun ChatScreen(
                         BoxWithConstraints(Modifier.fillMaxSize()) {
                         val detail = model.detailLevel
                         val columns = capsuleColumns(detail, if (simWidth > 0f) simWidth.dp else maxWidth)
-                        val messages = model.messages
                         val liveId = model.liveAssistantId
                         val sending = model.sending
                         val split = remember(messages, liveId, sending) { historyEnd(messages, liveId, sending) }
-                        val prefix = messages.subList(0, split)
+                        val prefix = remember(messages, split) { messages.subList(0, split) }
                         val history = remember(session.id, prefix, columns, detail) {
                             ChatHistory(prefix, columns, detail)
                         }
                         val rows = remember(history, messages, liveId, sending) {
                             history.withRecent(messages.subList(split, messages.size), liveId, sending)
+                        }
+                        val showLive = hasLive
+                        val statusNotice = model.statusNotice
+                        val newestKey = when {
+                            showLive -> "live"
+                            statusNotice != null -> "status-notice"
+                            else -> rows.firstOrNull()?.key
+                        }
+                        // 反向列表补入新行时默认锚定旧 key。仅原先停在底部才跟随，保留阅读历史的位置。
+                        SideEffect {
+                            // 首次测量前尚不知道是否正在恢复历史滚动位置。
+                            val previousKey = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key ?: return@SideEffect
+                            if (newestKey == null || previousKey == newestKey) return@SideEffect
+                            if (!listState.canScrollBackward && !listState.isScrollInProgress) listState.requestScrollToItem(0)
                         }
                         LazyColumn(
                             state = listState,
@@ -772,7 +787,7 @@ fun ChatScreen(
                             contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
                             verticalArrangement = Arrangement.spacedBy(0.dp),
                         ) {
-                            if (hasLive) {
+                            if (showLive) {
                                 item(key = "live") {
                                     // 在 item 内部读流式文本：只有这一项会随 token 重组
                                     LiveBubble(
@@ -783,7 +798,7 @@ fun ChatScreen(
                                     )
                                 }
                             }
-                            model.statusNotice?.let { notice ->
+                            statusNotice?.let { notice ->
                                 item(key = "status-notice") {
                                     SelectionContainer {
                                     ConversationCard(

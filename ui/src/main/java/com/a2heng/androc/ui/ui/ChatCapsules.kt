@@ -175,7 +175,7 @@ private fun CompactPartChip(
     actionContentColor: Color? = null,
     actionBorder: BorderStroke? = null,
     /** 长按分享的正文（完整输入/输出，不是卡片里的预览）；图片卡直接分享图片。 */
-    shareText: String? = null,
+    buildShareText: () -> String,
     shareName: String = "card",
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
@@ -209,11 +209,7 @@ private fun CompactPartChip(
         if (bmp != null) {
             shareImage(context, bmp, shareName)
         } else {
-            shareText(
-                context,
-                shareText ?: listOf(head, preview).filter { it.isNotBlank() }.joinToString("\n\n"),
-                shareName,
-            )
+            shareText(context, buildShareText(), shareName)
         }
     }
     // 外层锁死高度并裁剪：内容再多也只能在卡片内部，绝不画到下一张卡上
@@ -562,7 +558,7 @@ internal fun ReasoningBlock(
             MiuixTheme.colorScheme.onSurfaceVariantSummary,
             rate = rate,
             previewLines = capsuleLines(detail),
-            shareText = cardShareText("思考", output = text),
+            buildShareText = { cardShareText("思考", output = text) },
             shareName = "reasoning",
         ) { onOpenReasoning(text) }
     } else {
@@ -825,8 +821,8 @@ internal fun ToolBlock(
     val isShellTool = nameLower in ShellTools
     val backgroundShellID = if (isShellTool && part.isBackgroundShell) part.shellID else null
     val backgroundState = backgroundShellID?.let { model.backgroundShellStates[it] }
-    LaunchedEffect(backgroundShellID) {
-        if (backgroundShellID != null) model.watchBackgroundShell(backgroundShellID)
+    if (backgroundShellID != null) {
+        LaunchedEffect(backgroundShellID) { model.watchBackgroundShell(backgroundShellID) }
     }
     val backgroundDone = backgroundShellID != null && backgroundState?.done == true
     val backgroundRunning = backgroundShellID != null && !backgroundDone
@@ -835,15 +831,6 @@ internal fun ToolBlock(
         backgroundState?.output?.trim().orEmpty()
     } else {
         part.output.trim()
-    }
-    val hasOutput = shownOutput.isNotBlank()
-    val hasImages = part.images.isNotEmpty()
-    val hasError = part.error.isNotBlank()
-    val statusColor = when (part.status) {
-        "completed", "success" -> Accent
-        "error", "failed" -> MiuixTheme.colorScheme.error
-        "running" -> Sky
-        else -> MiuixTheme.colorScheme.onSurfaceVariantSummary
     }
     // 图标颜色：普通工具/思考统一用中性灰，运行中的 shell 主题色，错误红
     val iconTint = when {
@@ -905,20 +892,10 @@ internal fun ToolBlock(
             },
         )
     }
-    // 适中模式 Shell 正文共用 4 行：命令最多 2 行，输出拿走剩下的（1 行命令 → 3 行输出）
-    var shellCmdLines by remember(part.toolID) { mutableStateOf(2) }
-
     val isEditTool = part.name in EditTools
     val isWriteTool = part.name == "write"
     val isReadTool = nameLower == "read"
     val inputPath = if (isReadTool || isEditTool || isWriteTool) firstLineText(part.input) else ""
-    val relPath = shortToolPath(inputPath, baseDir)
-    val readRange = if (isReadTool) {
-        Regex("""lines? (\d+)[-–](\d+)""").find(part.output)?.let { "L${it.groupValues[1]}–${it.groupValues[2]}" }
-    } else {
-        null
-    }
-    val writeLineCount = if (isWriteTool) part.payload.lineSequence().count() else 0
     val addLines = if (isEditTool) cleanPatch.lineSequence().count { it.startsWith("+") } else 0
     val delLines = if (isEditTool) cleanPatch.lineSequence().count { it.startsWith("-") } else 0
     val readBody = if (isReadTool) part.output.substringAfter('\n', part.output) else ""
@@ -947,7 +924,9 @@ internal fun ToolBlock(
                 head = if (withHead) tailPath(inputPath.ifBlank { firstLineText(part.input) }) else "",
                 headLines = if (withHead) 1 else 0,
                 image = part.images.first(),
-                shareText = cardShareText(toolDisplayName(part.name), part.status, input = part.input, output = part.output),
+                buildShareText = {
+                    cardShareText(toolDisplayName(part.name), part.status, input = part.input, output = part.output)
+                },
                 shareName = "image",
             ) { onOpen(part) }
         } else if (isShellTool) {
@@ -985,7 +964,7 @@ internal fun ToolBlock(
             val shellShareStatus = if (backgroundLabel != null) backgroundLabel else part.status
             CompactPartChip(
                 toolIcon(part.name),
-                shownOutput.take(1200),
+                preview,
                 iconTint,
                 rate = rate,
                 highlight = runningShell,
@@ -997,7 +976,7 @@ internal fun ToolBlock(
                 actionColor = shellActionColor,
                 actionContentColor = shellActionContentColor,
                 actionBorder = shellActionBorder,
-                shareText = cardShareText(part.name, shellShareStatus, input = part.input, output = shownOutput),
+                buildShareText = { cardShareText(part.name, shellShareStatus, input = part.input, output = shownOutput) },
                 shareName = "shell",
             ) { onOpen(part) }
         } else if (isEditTool) {
@@ -1017,12 +996,9 @@ internal fun ToolBlock(
                 },
                 headLines = headLines,
                 diff = true,
-                shareText = cardShareText(
-                    part.name,
-                    part.status,
-                    input = inputPath,
-                    diff = cleanPatch.ifBlank { part.diff },
-                ),
+                buildShareText = {
+                    cardShareText(part.name, part.status, input = inputPath, diff = cleanPatch.ifBlank { part.diff })
+                },
                 shareName = "edit",
             ) { onOpen(part) }
         } else if (isWriteTool) {
@@ -1037,12 +1013,9 @@ internal fun ToolBlock(
                 // 第一行是完整路径，而不是只留尾部
                 head = inputPath,
                 headLines = 1,
-                shareText = cardShareText(
-                    "write",
-                    part.status,
-                    input = inputPath,
-                    output = part.payload.ifBlank { part.output },
-                ),
+                buildShareText = {
+                    cardShareText("write", part.status, input = inputPath, output = part.payload.ifBlank { part.output })
+                },
                 shareName = "write",
             ) { onOpen(part) }
         } else {
@@ -1052,13 +1025,29 @@ internal fun ToolBlock(
                 iconTint,
                 rate = rate,
                 previewLines = capsuleLines(detail),
-                shareText = cardShareText(part.name, part.status, input = part.input, output = part.output),
+                buildShareText = { cardShareText(part.name, part.status, input = part.input, output = part.output) },
                 shareName = part.name.ifBlank { "tool" },
             ) { onOpen(part) }
         }
         return
     }
 
+    // 只有下面的详情布局才需要这些统计和副标题。
+    var shellCmdLines by remember(part.toolID) { mutableStateOf(2) }
+    val hasOutput = shownOutput.isNotBlank()
+    val hasImages = part.images.isNotEmpty()
+    val hasError = part.error.isNotBlank()
+    val statusColor = when (part.status) {
+        "completed", "success" -> Accent
+        "error", "failed" -> MiuixTheme.colorScheme.error
+        "running" -> Sky
+        else -> MiuixTheme.colorScheme.onSurfaceVariantSummary
+    }
+    val relPath = shortToolPath(inputPath, baseDir)
+    val readRange = if (isReadTool) {
+        Regex("""lines? (\d+)[-–](\d+)""").find(part.output)?.let { "L${it.groupValues[1]}–${it.groupValues[2]}" }
+    } else null
+    val writeLineCount = if (isWriteTool) part.payload.lineSequence().count() else 0
     val isExpanded = detail == "expanded"
     val displayName = toolDisplayName(part.name)
     val subtitle = when {

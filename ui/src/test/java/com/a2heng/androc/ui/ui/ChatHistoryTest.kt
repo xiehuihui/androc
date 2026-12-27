@@ -3,10 +3,21 @@ package com.a2heng.androc.ui.ui
 import com.a2heng.androc.ui.data.Msg
 import com.a2heng.androc.ui.data.Part
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Test
 
 class ChatHistoryTest {
+    @Test fun plainParagraphPreservesIndentAndDefersFormattingAndPaths() {
+        assertEquals("  流式输出", plainMarkdownParagraph("  流式输出  "))
+        assertEquals("回复 42", plainMarkdownParagraph("回复 42"))
+        for (input in listOf(
+            "  ", "# 标题", "  > 引用", "  1) 有序", "1. 有序", "- 项目", "+ 项目",
+            "___", "---", "**粗体**", "斜体 *x*", "~~删除~~", "`src/main`", "```kt",
+            "![图](a)", "[链接](ref)", "打开 file.mp4", "/demo/a.png", "| 列 |\n| -- |", "a\nb",
+        )) assertNull(input, plainMarkdownParagraph(input))
+    }
+
     private fun assistant(i: Int) = Msg("a$i", "assistant", i.toLong(), parts = listOf(
         Part.Reasoning("think $i"),
         Part.Tool("tool$i", "read", "completed", "input", "out$i", ""),

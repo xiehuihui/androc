@@ -142,6 +142,15 @@ private fun tableAligns(line: String): List<Int> =
         }
     }
 
+/** 仅跳过确定是单段普通文字的解析。链接、媒体扩展名、行内标记和块标记都交回完整解析器。 */
+internal fun plainMarkdownParagraph(text: String): String? {
+    if ('\n' in text || '\r' in text || '`' in text || '*' in text || '[' in text || '~' in text || '.' in text) return null
+    val first = text.firstOrNull { !it.isWhitespace() } ?: return null
+    // 数字开头可能是 1) 列表。保留原有的行首缩进和 trimEnd 规则。
+    if (first.isDigit() || first in "#>+-_") return null
+    return text.trimEnd()
+}
+
 private fun parseLines(text: String): List<Line> {
     val lines = text.split('\n')
     val out = mutableListOf<Line>()
@@ -671,14 +680,12 @@ private fun MarkdownLines(
     val checkPath = LocalMarkdownPathChecker.current
     val candidates = remember(text) { markdownPathCandidates(text) }
     var verifiedInline by remember(text, checkPath) { mutableStateOf<Set<String>>(emptySet()) }
-    LaunchedEffect(text, checkPath) {
-        if (checkPath == null || candidates.isEmpty()) {
-            verifiedInline = emptySet()
-            return@LaunchedEffect
+    if (checkPath != null && candidates.isNotEmpty()) {
+        LaunchedEffect(text, checkPath) {
+            val existing = checkPath(candidates.map { it.query })
+            val result = candidates.filter { it.query in existing }.mapTo(mutableSetOf()) { it.key }
+            if (verifiedInline != result) verifiedInline = result
         }
-        val existing = checkPath(candidates.map { it.query })
-        val result = candidates.filter { it.query in existing }.mapTo(mutableSetOf()) { it.key }
-        if (verifiedInline != result) verifiedInline = result
     }
     // 一个文本块只用一个 SelectionContainer：以前每个 Markdown 行一个，
     // 一屏几十个选择容器是滚动时的主要组合开销之一。
@@ -1160,6 +1167,8 @@ private data class PathCandidate(val key: String, val query: String)
  * 键用于内联渲染判断，query 是实际去查文件系统的路径（去掉 :12 / #L12 行号）。
  */
 private fun markdownPathCandidates(text: String): List<PathCandidate> {
+    // 裸媒体路径必须含扩展名，其他候选只来自行内代码。
+    if ('.' !in text && '`' !in text) return emptyList()
     val out = mutableListOf<PathCandidate>()
     val seen = mutableSetOf<String>()
     fun add(key: String, query: String = stripPathLineSuffix(key)) {
@@ -1183,6 +1192,7 @@ private fun markdownPathCandidates(text: String): List<PathCandidate> {
             }
         }
     }
+    if ('.' !in text) return out
     for (m in filePathMatches(text)) {
         val cleaned = cleanMatch(m.value)
         if (cleaned.isNotBlank() && looksLikeMediaPath(cleaned)) add(cleaned)

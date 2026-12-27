@@ -21,6 +21,11 @@ internal fun parseMessagePage(body: JsonElement): MessagesPage {
     return MessagesPage(rows, page.obj("cursor")?.str("next"))
 }
 
+internal fun List<Msg>.liveAssistant(id: String): Msg? {
+    val matchLatest = id.isBlank()
+    return lastOrNull { it.isAssistant && (matchLatest || it.id == id) }
+}
+
 /** 服务端正文可能只是流式正文的前缀，前 40 字相同不能证明已经全部落盘。 */
 internal fun remainingText(live: String, msg: Msg): String {
     var offset = 0
