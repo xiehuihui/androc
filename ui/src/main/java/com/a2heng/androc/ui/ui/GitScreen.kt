@@ -183,7 +183,7 @@ fun GitScreen(
             val hasVcs = info.provider.isNotBlank() || model.gitStatus.isNotEmpty() || model.gitDiffFiles.isNotEmpty()
             if (model.gitLoading && !hasVcs && model.gitError == null) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                    AppSpinner()
                 }
                 return@Column
             }
@@ -371,7 +371,7 @@ private fun GitHeader(
                 modifier = Modifier.weight(1f),
             )
             if (loading) {
-                CircularProgressIndicator(progress = null, size = 16.dp)
+                AppSpinner()
                 Spacer(Modifier.width(6.dp))
             }
             IconButton(
@@ -909,7 +909,7 @@ private fun HistoryPane(
             }
             when {
                 loading -> Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                    AppSpinner()
                 }
                 commits.isEmpty() -> Column(
                     Modifier.fillMaxWidth().weight(1f),
@@ -967,7 +967,7 @@ private fun HistoryPane(
                                         Modifier.fillMaxWidth()
                                             .padding(start = 46.dp, top = 4.dp, bottom = 8.dp),
                                     ) {
-                                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        AppSpinner()
                                     }
                                     files.isEmpty() -> Text(
                                         "该提交没有文件差异",

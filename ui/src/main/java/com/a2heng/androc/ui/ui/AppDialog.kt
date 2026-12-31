@@ -37,6 +37,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -62,6 +64,13 @@ fun AppDialog(
     /** 固定内容区高度；传入后卡片高度不再随条目数量变化（内容超出时内部滚动）。 */
     contentHeight: androidx.compose.ui.unit.Dp? = null,
 ) {
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    // 打开对话框时清焦点再收键盘，关闭后不会因为输入框仍有焦点而再次弹起
+    LaunchedEffect(Unit) {
+        focusManager.clearFocus()
+        keyboard?.hide()
+    }
     // 横屏/矮窗口：把外边距和内边距收一收，内容超高时滚动，保证底部按钮始终可见。
     val screenH = LocalConfiguration.current.screenHeightDp.dp
     val short = screenH < 600.dp
@@ -161,7 +170,11 @@ private fun rememberOverlayProgress(onDismiss: () -> Unit): Pair<Float, () -> Un
 @Composable
 private fun KeyboardHide() {
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
-    LaunchedEffect(Unit) { keyboard?.hide() }
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(Unit) {
+        focusManager.clearFocus()
+        keyboard?.hide()
+    }
 }
 
 /**

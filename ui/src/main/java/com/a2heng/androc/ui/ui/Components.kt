@@ -146,6 +146,33 @@ fun rememberDialogContentHeight(): Pair<Dp, Dp> {
     return minHeight to maxHeight
 }
 
+/** 全应用统一加载转圈：固定 18dp、2dp 线宽、主题色，不再各处自己写大小/粗细。 */
+@Composable
+fun AppSpinner(
+    modifier: Modifier = Modifier,
+    size: Dp = 18.dp,
+) {
+    top.yukonga.miuix.kmp.basic.CircularProgressIndicator(
+        progress = null,
+        modifier = modifier.size(size),
+        strokeWidth = 2.dp,
+    )
+}
+
+/** 同一套圆环样式的确定进度（下载/更新进度等）。 */
+@Composable
+fun AppProgressRing(
+    progress: Float,
+    modifier: Modifier = Modifier,
+    size: Dp = 18.dp,
+) {
+    top.yukonga.miuix.kmp.basic.CircularProgressIndicator(
+        progress = progress.coerceIn(0f, 1f),
+        modifier = modifier.size(size),
+        strokeWidth = 2.dp,
+    )
+}
+
 @Composable
 fun StatCard(
     label: String,

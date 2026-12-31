@@ -30,10 +30,11 @@
    生成；脚本里写死包名或 JDK/SDK 路径会让 App 换签名后失效。
 5. **单一 APK + 按需组件：**
    - 只构建一个统一 APK（`com.a2heng.androc`，debug 后缀 `.debug`），不再有 `ui`/`oc`/`apk` 三个 flavor。
-   - 基础 = **UI**；用户按需安装两个独立扩展模块：
+   - 基础 = **UI**；用户按需安装扩展模块：
      - `oc`（OpenCode 运行时）= opencode 内核 + musl rootfs + oc-tools
-     - `android`（Android 编译环境）= android pack + gradle-deps + sdk-meta，依赖 `oc`
-   - 组件由 `PackManager` 管理，下载地址/大小/SHA-256 固定在 `PackCatalog.kt`（镜像 release `packs-1`）；
+     - `oc-extra`（OC 扩展工具，可选）= shellcheck/yq/git-lfs/htop/tmux/lsof/perl，依赖 `oc`
+     - `android`（Android 编译环境）= android 覆盖层 + gradle-deps + sdk-meta，依赖 `oc`
+   - 组件由 `PackManager` 管理，下载地址/大小/SHA-256 固定在 `PackCatalog.kt`（镜像 release `packs-2`）；
      不要把大包重新打进 APK。新增工具或环境层时先判断属于哪个组件，并同步 `PackCatalog`。
 6. **用固定工具链构建/验证：**
 
@@ -42,8 +43,10 @@
    ./gradlew :app:assembleRelease -PandrocRequireSigning=1
    ```
 
-   版本固定文件：`opencode.version`、`android-pack.version`、`android-pack.sha256`。
-   扩展包镜像与清单在 `PackCatalog.kt` / `packs-1` Release；CI 不再下载大包进 APK。
+   本地调试也可用 `./scripts/build-ui.sh` 只构建 `localRelease`（release 的 R8 压缩/资源裁剪 +
+   debug 身份，包体与正式 release 相当），或用 `./scripts/deploy-debug.sh` 构建并安装；
+   `localRelease` 的 app id 为 `com.a2heng.androc.debug`，与正式 release 共存。不要顺手把多个
+   variant 全打一遍，只有任务明确需要正式发布、调试接口或其他构建时才按需构建。
 
 6.1 **端侧扩展包走手动 arm64 workflow / 独立镜像：** 扩展包
    （runtime rootfs、android pack、oc-tools、gradle-deps、sdk-meta、opencode）

@@ -10,11 +10,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -394,7 +396,6 @@ private fun NoneSummary(segments: List<NoneSegment>) {
 internal fun ConversationCard(
     title: String,
     body: String,
-    detail: String,
     icon: top.yukonga.miuix.kmp.symbol.VariableSymbol,
     isError: Boolean = false,
     markdown: Boolean = false,
@@ -413,93 +414,9 @@ internal fun ConversationCard(
         statusText.contains("重试") -> Sky
         else -> Accent
     }
-    if (detail == "compact") {
-        // 错误与重要提示在精简模式下也必须能直接读到内容，不能只剩一行「错误 12」
-        if (isError || emphasis) {
-            val tint = if (isError) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.primary
-            var expanded by rememberSaveable(body) { mutableStateOf(false) }
-            MiuixCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 3.dp)
-                    .clickableNoRipple {
-                        if (onOpen != null) onOpen() else expanded = !expanded
-                    },
-                insideMargin = androidx.compose.foundation.layout.PaddingValues(0.dp),
-                colors = MiuixCardDefaults.defaultColors(
-                    color = tint.copy(alpha = if (isError) 0.12f else 0.08f),
-                ),
-            ) {
-                Row(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
-                    Symbol(
-                        icon,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp).padding(top = 1.dp),
-                        tint = tint,
-                    )
-                    Spacer(Modifier.width(7.dp))
-                    Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = title,
-                                style = MiuixTheme.textStyles.footnote1,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isError) tint else MiuixTheme.colorScheme.onSurface,
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = statusText,
-                                style = MiuixTheme.textStyles.footnote2,
-                                color = statusColor,
-                            )
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = body,
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurface,
-                            maxLines = if (expanded) Int.MAX_VALUE else if (isError) 3 else 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-            return
-        }
-        // 普通状态行：一行，点击打开卡片；复制/展开都在详情卡里，行尾不再放按钮
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clickableNoRipple { onOpen?.invoke() }
-                .padding(vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Symbol(
-                icon,
-                contentDescription = null,
-                modifier = Modifier.size(12.dp),
-                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            )
-            Spacer(Modifier.width(5.dp))
-            Text(
-                text = title,
-                style = MiuixTheme.textStyles.footnote2,
-                fontWeight = FontWeight.Medium,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = compactCount(body.length),
-                style = MiuixTheme.textStyles.footnote2,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.8f),
-                maxLines = 1,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        return
-    }
+    // 非胶囊卡片（状态/错误/上下文压缩）在所有显示档位共用这一套样式，不随「无/小/中/大」变化。
     var expanded by rememberSaveable(body) { mutableStateOf(false) }
-    val showFull = detail == "expanded" || expanded
+    val showFull = expanded
     MiuixCard(
         modifier = Modifier
             .fillMaxWidth()
@@ -568,23 +485,27 @@ internal fun ConversationCard(
                 else MiuixTheme.colorScheme.primary.copy(alpha = 0.7f),
                 modifier = Modifier.padding(top = 4.dp),
             ) {
-                if (showFull) {
-                    if (markdown) {
-                        // 正文按 Markdown 渲染，用正常字号（不压到 10.5sp）
-                        Column(Modifier.padding(top = 2.dp)) {
-                            AssistantText(body, null)
-                        }
-                    } else {
-                        Text(
-                            text = body,
-                            style = if (emphasis) MiuixTheme.textStyles.body1
-                            else MiuixTheme.textStyles.footnote1,
-                            color = if (isError) MiuixTheme.colorScheme.error
-                            else MiuixTheme.colorScheme.onSurface,
-                        )
+                when {
+                    markdown && showFull -> Column(Modifier.padding(top = 2.dp)) {
+                        AssistantText(body, null)
                     }
-                } else {
-                    Text(
+                    markdown -> Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = (previewLines * 22).dp)
+                            .clipToBounds(),
+                    ) {
+                        // 正文统一按 Markdown 样式渲染；卡片预览按行数裁掉多余部分
+                        MarkdownText(body, Modifier.fillMaxWidth(), compact = true)
+                    }
+                    showFull -> Text(
+                        text = body,
+                        style = if (emphasis) MiuixTheme.textStyles.body1
+                        else MiuixTheme.textStyles.footnote1,
+                        color = if (isError) MiuixTheme.colorScheme.error
+                        else MiuixTheme.colorScheme.onSurface,
+                    )
+                    else -> Text(
                         text = body,
                         style = if (emphasis) MiuixTheme.textStyles.body1
                         else MiuixTheme.textStyles.footnote1,
@@ -622,7 +543,6 @@ internal fun MessageItem(
         ConversationCard(
             title = "错误",
             body = friendlyError(msg.error ?: msg.text.ifBlank { "请求失败" }),
-            detail = detail,
             icon = MiuixIcons.Symbol.Error1,
             isError = true,
             onOpen = { onOpenCard("错误", msg.error ?: msg.text, true) },
@@ -634,7 +554,6 @@ internal fun MessageItem(
             ConversationCard(
                 title = "上下文压缩失败",
                 body = msg.error,
-                detail = detail,
                 icon = MiuixIcons.Symbol.Compress,
                 isError = true,
                 emphasis = true,
@@ -644,7 +563,6 @@ internal fun MessageItem(
             ConversationCard(
                 title = "上下文压缩",
                 body = msg.text,
-                detail = detail,
                 icon = MiuixIcons.Symbol.Compress,
                 markdown = true,
                 emphasis = true,
@@ -712,7 +630,6 @@ internal fun MessageItem(
             ConversationCard(
                 title = "错误",
                 body = friendlyError(errText),
-                detail = detail,
                 icon = MiuixIcons.Symbol.Error1,
                 isError = true,
                 onOpen = { onOpenCard("错误", errText, true) },
@@ -779,14 +696,15 @@ private fun PartsMasonry(
             AssistantTextBlock(text, onOpenPath)
         } else {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val gap = 3.dp
+                val gap = capsuleGap(detail)
+                val rowGap = if (detail == "mini") 0.dp else 2.dp
                 val columns = capsuleColumns(detail, maxWidth)
                 // 严格贪吃蛇：按卡片顺序一行填满 columns 个，再开始下一行
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 1.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                        .padding(vertical = if (detail == "mini") 0.dp else 1.dp),
+                    verticalArrangement = Arrangement.spacedBy(rowGap),
                 ) {
                     group.entries.chunked(columns).forEach { rowEntries ->
                         Row(
@@ -917,8 +835,8 @@ internal fun ChatRowContent(
             }
         }
         is RunRow.Cards -> Row(
-            Modifier.fillMaxWidth().padding(vertical = 1.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            Modifier.fillMaxWidth().padding(vertical = if (detail == "mini") 0.dp else 1.dp),
+            horizontalArrangement = Arrangement.spacedBy(capsuleGap(detail)),
             verticalAlignment = Alignment.Top,
         ) {
             row.entries.forEach { entry ->
@@ -1094,7 +1012,7 @@ internal fun LiveBubble(
                 Modifier.fillMaxWidth().padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp)
+                AppSpinner()
                 Spacer(Modifier.width(8.dp))
                 // 常态状态靠左
                 Text(

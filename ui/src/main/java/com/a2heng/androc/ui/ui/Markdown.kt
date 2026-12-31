@@ -74,7 +74,12 @@ import com.a2heng.androc.ui.data.collapseFsPath
 import com.a2heng.androc.ui.data.isAbsolutePath
 import com.a2heng.androc.ui.data.joinPath
 import com.a2heng.androc.ui.data.normPath
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
 import top.yukonga.miuix.kmp.icon.symbol.File
@@ -835,10 +840,7 @@ private fun MarkdownImageCard(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                remote && !failed -> CircularProgressIndicator(
-                    modifier = Modifier.size(20.dp),
-                    strokeWidth = 2.dp,
-                )
+                remote && !failed -> AppSpinner()
                 else -> Text(
                     if (failed) "图片加载失败" else "本地图片",
                     style = MiuixTheme.textStyles.footnote2,

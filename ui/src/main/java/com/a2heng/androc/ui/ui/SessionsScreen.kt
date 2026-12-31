@@ -376,7 +376,7 @@ fun SessionsScreen(
             when {
                 model.sessionsLoading && model.sessions.isEmpty() -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(strokeWidth = 2.dp)
+                        AppSpinner()
                     }
                 }
                 list.isEmpty() -> if (query.isNotBlank()) {

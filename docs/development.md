@@ -38,7 +38,8 @@ Gradle 属性：
 | `scripts/publish-packs.sh [OUT]` | 把本地 `build/packs-out` 发布到 fork 的 `packs-2` Release | GitHub release assets |
 | `python3 scripts/check-opencode-latest.py --strict` | 检查 `opencode.version` 是否最新 | 退出码 1 表示落后 |
 | `python3 scripts/check-16kb.py <apk…>` / `scripts/check-elf-align.py` | 检查 64 位 ELF 16 KB 页对齐 | 退出码 1 表示不合格 |
-| `scripts/deploy-debug.sh [serial] [--launch]` | 构建并安装 UI debug APK | 默认第一台在线 adb 设备 |
+| `scripts/build-ui.sh` | 只构建本地调试发行包 `localRelease`（release 压缩 + debug 身份） | `app/build/outputs/apk/localRelease/app-localRelease.apk` |
+| `scripts/deploy-debug.sh [serial] [--launch]` | 构建并安装 localRelease APK | 默认第一台在线 adb 设备 |
 | `scripts/phone-lab.sh doctor\|inventory\|shell\|logs\|push\|pull\|install` | 真机调试台，走 debug `127.0.0.1:42010`，自动 adb forward + 超时 | 开发排查 |
 | `scripts/oc-debug.sh [serial] state\|git <dir> <args...>\|shell <cmd...>` | 本机调试 API 便捷脚本 | 需要 debug 构建 |
 | `scripts/gen-app-icons.py` | 从 `docs/icons/*.svg` 生成 PNG（需 `RESVG`） | 启动图标 |
@@ -50,17 +51,35 @@ Gradle 属性：
 
 ## 3. 构建与安装
 
+本地开发可用 `localRelease`：沿用 release 的 R8 压缩/资源裁剪（体积和 release
+相当，约 14 MB），但保留 debug 身份（debug 签名、`.debug` 后缀、图标内部代码文字红色、应用名 `Androc debug`），
+app id 为 `com.a2heng.androc.debug`，与正式 release 共存：
+
 ```sh
-./gradlew :app:assembleDebug
+./scripts/build-ui.sh
+# 或构建并安装到手机
+./scripts/deploy-debug.sh
+
+# 等价于
+./gradlew :app:assembleLocalRelease
+```
+
+| 任务 | APK |
+|---|---|
+| `assembleLocalRelease` | `app/build/outputs/apk/localRelease/app-localRelease.apk` |
+| `assembleDebug` | `app/build/outputs/apk/debug/app-debug.apk`（需要 DebugApi/未压缩调试时） |
+
+正式发布包：
+
+```sh
 ./gradlew :app:assembleRelease -PandrocRequireSigning=1
 ```
 
 | 任务 | APK |
 |---|---|
-| `assembleDebug` | `app/build/outputs/apk/debug/app-debug.apk`（约 38 MB，applicationId `com.a2heng.androc.debug`） |
 | `assembleRelease` | `app/build/outputs/apk/release/app-release.apk`（约 14 MB，applicationId `com.a2heng.androc`） |
 
-0.9.7 起只有一个统一 APK，不再需要运行 `fetch-*.py` 或构建三个 flavor；大体积的 OC 运行时和
+0.9.7 起只有一个统一 APK，不再需要运行 `fetch-*.py` 或构建多个 flavor；大体积的 OC 运行时和
 Android 编译环境由应用内按需下载（`PackCatalog` 指向 fork Release `packs-2`），构建 APK 不依赖这些大包。
 发布产物统一命名 `androc-<ver>.apk` + `.sha256`。
 

@@ -94,6 +94,39 @@ private val FontExts = setOf("ttf", "otf", "ttc", "woff", "woff2", "eot")
 private val ApkExts = setOf("apk", "apks", "xapk", "aab")
 private val TextExts = setOf("txt", "log", "nfo", "csv", "tsv", "readme", "license")
 
+/** 文件列表第二行：体积 · 修改时间（类型由图标和文件名表达，不再重复）。 */
+internal fun fsEntryInfo(entry: com.a2heng.androc.ui.data.FsEntry): String {
+    if (entry.isDir) return "文件夹"
+    val parts = mutableListOf<String>()
+    entry.size?.let { parts += formatFsSize(it) }
+    entry.mtime?.let { parts += formatFsTime(it) }
+    // 文件先渲染色子行占位，避免元数据到达时整行突然长高/跳出
+    return if (parts.isEmpty()) "…" else parts.joinToString(" · ")
+}
+
+private fun formatFsSize(bytes: Long): String {
+    if (bytes < 1024) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024) return formatFsUnit(kb, "KB")
+    val mb = kb / 1024.0
+    if (mb < 1024) return formatFsUnit(mb, "MB")
+    return formatFsUnit(mb / 1024.0, "GB")
+}
+
+private fun formatFsUnit(value: Double, unit: String): String {
+    val text = if (value >= 100 || kotlin.math.abs(value - value.toLong()) < 0.05) {
+        String.format(java.util.Locale.US, "%.0f", value)
+    } else {
+        String.format(java.util.Locale.US, "%.1f", value)
+    }
+    return "$text $unit"
+}
+
+internal fun formatFsTime(ms: Long): String =
+    java.time.Instant.ofEpochMilli(ms)
+        .atZone(java.time.ZoneId.systemDefault())
+        .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+
 private fun fileKindOf(path: String): FileKind {
     val name = path.trimEnd('/').substringAfterLast('/').lowercase()
     if (name.isBlank()) return FileKind.File

@@ -168,10 +168,7 @@ private fun PtyList(model: AppModel, aggregate: Boolean) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    top.yukonga.miuix.kmp.basic.CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                    )
+                    AppSpinner()
                     Text(
                         "正在读取终端…",
                         style = MiuixTheme.textStyles.footnote1,

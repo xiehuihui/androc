@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Debug builds get a bright dot on the launcher icon so they are never
-     confused with the signed release app installed side by side. -->
+<!-- Debug / localRelease builds get red inner code text on the launcher icon so they
+     are never confused with the signed release app installed side by side. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
     <application

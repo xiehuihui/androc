@@ -254,24 +254,26 @@ fun SettingsScreen(model: AppModel) {
                     minWidth = 0.dp,
                     // 不设上限：按可用宽度均分，避免最后一项被裁掉还要横向滚动
                     maxWidth = 0.dp,
-                    tabs = listOf("无", "小", "中", "大"),
+                    tabs = listOf("无", "更小", "小", "中", "大"),
                     selectedTabIndex = when (model.detailLevel) {
                         "none" -> 0
-                        "compact" -> 1
-                        "full" -> 2
-                        else -> 3
+                        "mini" -> 1
+                        "compact" -> 2
+                        "full" -> 3
+                        else -> 4
                     },
                     onTabSelected = {
                         model.updateDetailLevel(
                             when (it) {
                                 0 -> "none"
-                                1 -> "compact"
-                                2 -> "full"
+                                1 -> "mini"
+                                2 -> "compact"
+                                3 -> "full"
                                 else -> "expanded"
                             },
                         )
                     },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).tabRowWidth(4),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).tabRowWidth(5),
                     colors = appTabRowColors(),
                 )
                 SettingsDivider()
@@ -395,7 +397,7 @@ fun SettingsScreen(model: AppModel) {
                     onClick = { model.checkUpdate() },
                     endActions = {
                         if (model.checkingUpdate) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            AppSpinner()
                         } else {
                             Symbol(
                                 MiuixIcons.Symbol.Refresh,
@@ -416,11 +418,7 @@ fun SettingsScreen(model: AppModel) {
                         onClick = { model.downloadUpdate() },
                         endActions = {
                             if (model.downloadingUpdate) {
-                                CircularProgressIndicator(
-                                    progress = model.updateProgress / 100f,
-                                    modifier = Modifier.size(20.dp),
-                                    strokeWidth = 2.dp,
-                                )
+                                AppProgressRing(progress = model.updateProgress / 100f)
                             } else {
                                 Chevron()
                             }

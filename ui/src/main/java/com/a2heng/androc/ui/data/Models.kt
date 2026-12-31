@@ -179,6 +179,8 @@ data class PreviewTarget(
     val assetName: String = "",
     /** 相对路径 / Markdown 文件引用补全时的基准目录。 */
     val baseDir: String = "",
+    /** 本地下载文件预览：直接读取 files/downloads 里的文件，不走服务端。 */
+    val localPath: String? = null,
 )
 
 data class SessionInfo(
@@ -1007,10 +1009,20 @@ fun joinPath(base: String, relative: String): String {
     return if (b.isBlank()) r else "$b/" + r.trimStart('/')
 }
 
-data class FsEntry(val path: String, val type: String) {
+data class FsEntry(
+    val path: String,
+    val type: String,
+    /** 文件体积（字节）；目录或尚未取到元数据时为 null。 */
+    val size: Long? = null,
+    /** 最后修改时间（毫秒时间戳）；目录或尚未取到元数据时为 null。 */
+    val mtime: Long? = null,
+) {
     val name: String get() = path.trimEnd('/').substringAfterLast('/').ifBlank { path }
     val isDir: Boolean get() = type == "directory"
 }
+
+/** fs.read HEAD 探测到的文件元数据。 */
+data class FsStat(val size: Long? = null, val mtime: Long? = null)
 
 /** 解析后的路径信息：用于区分文件（进预览）和文件夹（进文件页浏览）。 */
 data class FsPathInfo(val path: String, val isDirectory: Boolean)

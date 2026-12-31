@@ -45,11 +45,11 @@ dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
 
-    implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.core:core-ktx:1.20.0")
     // theme 里引用了 Theme.SplashScreen，必须暴露给宿主（Androc）一起合并资源
     api("androidx.core:core-splashscreen:1.2.0")
-    implementation("androidx.activity:activity-compose:1.13.0")
-    implementation("androidx.navigationevent:navigationevent-compose:1.1.1")
+    implementation("androidx.activity:activity-compose:1.13.1")
+    implementation("androidx.navigationevent:navigationevent-compose:1.2.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
     implementation("androidx.lifecycle:lifecycle-process:2.11.1")
@@ -59,18 +59,18 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
 
     // Miuix：整套 UI 组件库（Android 产物）。
-    implementation("top.yukonga.miuix.kmp:miuix-ui-android:0.9.5-rc05")
-    implementation("top.yukonga.miuix.kmp:miuix-icons-symbol-android:0.9.5-rc05")
+    implementation("top.yukonga.miuix.kmp:miuix-ui-android:0.9.5-rc06")
+    implementation("top.yukonga.miuix.kmp:miuix-icons-symbol-android:0.9.5-rc06")
 
-    implementation("org.connectbot:termlib:0.3.16")
+    implementation("org.connectbot:termlib:0.4.0")
 
     // 图片缩放手势（双指缩放 / 双击 / 边界回弹）直接用 Telephoto，
     // 比自己写 TransformableState 手感好得多，图片和文件预览共用。
     implementation("me.saket.telephoto:zoomable:1.0.0-alpha02")
 
     // 音视频预览用 Media3 ExoPlayer（缓冲、拖动、倍速、错误回传都比系统 VideoView 完整）。
-    implementation("androidx.media3:media3-exoplayer:1.11.1")
-    implementation("androidx.media3:media3-ui:1.11.1")
+    implementation("androidx.media3:media3-exoplayer:1.11.2")
+    implementation("androidx.media3:media3-ui:1.11.2")
 
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
@@ -80,7 +80,7 @@ dependencies {
     implementation("androidx.camera:camera-camera2:1.7.0")
     implementation("androidx.camera:camera-lifecycle:1.7.0")
     implementation("androidx.camera:camera-view:1.7.0")
-    implementation("com.google.zxing:core:3.5.4")
+    implementation("com.google.zxing:core:3.6.0")
 
     testImplementation("junit:junit:4.13.2")
 

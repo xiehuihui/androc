@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 构建 ui debug APK 并安装到手机（默认安装到唯一在线的设备）。
+# 构建 UI 本地调试发行包（localRelease：release 压缩 + debug 身份/图标内部红色代码文字）
+# 并安装到手机（默认安装到唯一在线的设备）。它只打 UI 包，与正式 release 共存。
 #
 # 用法：
 #   scripts/deploy-debug.sh                  # 构建 + 安装到第一台在线设备
@@ -41,10 +42,10 @@ if [[ "$SERIAL" == *:* ]]; then
 fi
 
 if (( BUILD )); then
-  ./gradlew :app:assembleDebug --console=plain
+  ./gradlew :app:assembleLocalRelease --console=plain
 fi
 
-APK=app/build/outputs/apk/debug/app-debug.apk
+APK=app/build/outputs/apk/localRelease/app-localRelease.apk
 if [[ ! -f "$APK" ]]; then
   echo "找不到 $APK，先不带 --no-build 跑一次" >&2
   exit 1

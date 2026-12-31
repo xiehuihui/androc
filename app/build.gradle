@@ -110,6 +110,17 @@ android {
             versionNameSuffix "-debug"
             buildConfigField "int", "SERVER_PORT", "4098"
         }
+        // 本地调试发行包：沿用 release 的 R8 压缩/资源裁剪来减小体积，但保留 debug 身份
+        // （debug 签名、.debug 后缀、独立 app id、图标内部代码文字红色）与真正 release 共存。
+        // 不设 debuggable=true：那会关掉 R8 优化，包体又涨回去。
+        localRelease {
+            initWith release
+            signingConfig signingConfigs.debug
+            applicationIdSuffix ".debug"
+            versionNameSuffix "-debug"
+            matchingFallbacks = ['release']
+            buildConfigField "int", "SERVER_PORT", "4098"
+        }
     }
 
     compileOptions {
@@ -129,6 +140,14 @@ android {
         noCompress += ['tar.xz', 'xz', 'tar.zst', 'zst']
     }
 
+    // 本地调试发行包复用 debug 的图标/应用名（内部代码文字红色图标、Androc debug）。
+    // 单 APK 架构没有 flavor，localRelease 直接产出独立的本地发行包。
+    sourceSets {
+        localRelease {
+            res.srcDirs += ['src/debug/res']
+            manifest.srcFile 'src/debug/AndroidManifest.xml'
+        }
+    }
     androidComponents {
         onVariants(selector().all()) { variant ->
             variant.manifestPlaceholders.put("pluginPermission", variant.applicationId.map { "${it}.permission.PLUGIN" })
@@ -145,7 +164,7 @@ dependencies {
     implementation 'com.google.android.material:material:1.14.0'
     // Descompresion xz en Java: Android no trae el binario xz y el tar de
     // Toybox lo necesita para los .deb de Termux.
-    implementation 'org.tukaani:xz:1.12'
+    implementation 'org.tukaani:xz:1.13'
     implementation 'org.apache.commons:commons-compress:1.28.0'
-    implementation 'com.github.luben:zstd-jni:1.6.0-1@aar'
+    implementation 'com.github.luben:zstd-jni:1.6.0-3@aar'
 }

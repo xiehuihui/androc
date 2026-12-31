@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug / localRelease marker: code text turns red while background/phone stay normal. -->
+<resources>
+    <color name="ic_code_text">#FFB0AA</color>
+    <color name="ic_code_value">#FF6B61</color>
+    <color name="ic_code_key">#FF453A</color>
+    <color name="ic_code_punct">#FF8A82</color>
+    <color name="ic_code_teal">#FFB0AA</color>
+    <color name="ic_code_close">#FF453A</color>
+</resources>

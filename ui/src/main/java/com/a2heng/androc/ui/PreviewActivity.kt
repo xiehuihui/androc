@@ -45,6 +45,15 @@ class PreviewActivity : ComponentActivity() {
             context.startActivity(intent)
         }
 
+        /** 打开已下载到本机的文件（最近下载列表）：直接读本地副本，不经过服务器。 */
+        fun startLocalFile(context: Context, path: String) {
+            val intent = Intent(context, PreviewActivity::class.java).apply {
+                putExtra(EXTRA_MODE, "local_file")
+                putExtra(EXTRA_PATH, path)
+            }
+            context.startActivity(intent)
+        }
+
         fun startAsset(context: Context, session: SessionInfo, asset: SessionAsset) {
             val intent = Intent(context, PreviewActivity::class.java).apply {
                 putExtra(EXTRA_MODE, "asset")
@@ -81,6 +90,9 @@ class PreviewActivity : ComponentActivity() {
         when (intent.getStringExtra(EXTRA_MODE)) {
             "file" -> {
                 model.openFile(intent.getStringExtra(EXTRA_PATH).orEmpty())
+            }
+            "local_file" -> {
+                model.openLocalFile(intent.getStringExtra(EXTRA_PATH).orEmpty())
             }
             else -> {
                 val session = SessionInfo(

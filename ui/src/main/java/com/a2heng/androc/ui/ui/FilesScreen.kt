@@ -280,7 +280,7 @@ private fun FsListPane(
             }
             if (model.fsLoading) {
                 Spacer(Modifier.width(6.dp))
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                AppSpinner()
             }
             Spacer(Modifier.width(6.dp))
             Box {
@@ -330,14 +330,7 @@ private fun FsListPane(
                                         if (!file.isFile) {
                                             Toast.makeText(context, "文件已不存在", Toast.LENGTH_SHORT).show()
                                         } else {
-                                            val mime = MimeTypeMap.getSingleton()
-                                                .getMimeTypeFromExtension(file.extension.lowercase())
-                                                ?: "*/*"
-                                            runCatching {
-                                                shareFile(context, file, mime, "分享")
-                                            }.onFailure {
-                                                Toast.makeText(context, "分享失败：${it.message ?: "未知错误"}", Toast.LENGTH_SHORT).show()
-                                            }
+                                            com.a2heng.androc.ui.PreviewActivity.startLocalFile(context, file.absolutePath)
                                         }
                                     },
                                     onRetry = { model.retryDownload(item.id) },
@@ -725,7 +718,12 @@ private fun DownloadHistoryRow(
                 "下载中 $percent · ${formatDownloadSize(item.downloadedBytes)}"
             }
         }
-        DownloadStatus.Done -> "已完成 · ${formatDownloadSize(item.downloadedBytes)} · 点按分享"
+        DownloadStatus.Done -> listOfNotNull(
+            "已完成",
+            formatDownloadSize(item.downloadedBytes),
+            item.createdAt.takeIf { it > 0L }?.let { formatFsTime(it) },
+            "点按打开",
+        ).joinToString(" · ")
         DownloadStatus.Failed -> buildString {
             append("下载失败")
             if (item.error.isNotBlank()) append(" · ").append(item.error)
@@ -934,12 +932,23 @@ private fun FsRow(
             size = 32.dp,
         )
         Spacer(Modifier.size(12.dp))
-        Text(
-            entry.path.trimEnd('/').substringAfterLast('/'),
-            style = MiuixTheme.textStyles.body1,
-            maxLines = 1,
-            modifier = Modifier.weight(1f),
-        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                entry.path.trimEnd('/').substringAfterLast('/'),
+                style = MiuixTheme.textStyles.body1,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                fsEntryInfo(entry).ifBlank { "\u00A0" },
+                style = MiuixTheme.textStyles.footnote1,
+                color = if (entry.isDir) MiuixTheme.colorScheme.onSurfaceSecondary
+                else MiuixTheme.colorScheme.onSurfaceSecondary,
+                maxLines = 1,
+                minLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         Box {
             IconButton(
                 onClick = { menu = true },

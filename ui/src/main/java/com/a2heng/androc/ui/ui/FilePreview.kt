@@ -542,7 +542,9 @@ private suspend fun sharePreview(context: Context, model: AppModel): Boolean {
             return true
         }
 
-        !target?.path.isNullOrBlank() || !target?.blobID.isNullOrBlank() -> {
+        !target?.path.isNullOrBlank() ||
+            !target?.blobID.isNullOrBlank() ||
+            !target?.localPath.isNullOrBlank() -> {
             val file = model.downloadPreviewOriginalFile() ?: return false
             shareFile(
                 context,
@@ -582,7 +584,7 @@ private fun PreviewLoading(title: String, downloading: Boolean = false, modifier
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        CircularProgressIndicator(Modifier.size(22.dp), progress = null, strokeWidth = 2.dp)
+        AppSpinner()
         Spacer(Modifier.height(10.dp))
         val label = title.ifBlank { "预览" }
         Text(
@@ -780,7 +782,7 @@ private fun PdfPreview(file: File, modifier: Modifier) {
     val loaded = pages
     if (loaded == null) {
         Box(modifier, contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(progress = null, size = 16.dp)
+            AppSpinner()
         }
         return
     }
@@ -887,6 +889,9 @@ private fun ArchivePreview(entries: List<ZipItem>, text: String, modifier: Modif
 private fun ApkPreview(info: ApkInfo, model: AppModel, modifier: Modifier) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var confirmDelete by remember { mutableStateOf(false) }
+    val target = model.openPreviewTarget
+    val hasRemoteSource = !target?.path.isNullOrBlank() || !target?.blobID.isNullOrBlank()
     val download = model.previewDownloadItem()
     val downloaded = download
         ?.takeIf { it.status == DownloadStatus.Done }
@@ -994,11 +999,7 @@ private fun ApkPreview(info: ApkInfo, model: AppModel, modifier: Modifier) {
             }
         } else if (download?.status == DownloadStatus.Failed) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    download.error.ifBlank { "下载失败" },
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.error,
-                )
+                // 按钮行保持在上方：状态文字在下方消失时按钮位置不跳动
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1018,18 +1019,24 @@ private fun ApkPreview(info: ApkInfo, model: AppModel, modifier: Modifier) {
                         Text("删除", style = MiuixTheme.textStyles.button)
                     }
                 }
+                Text(
+                    download.error.ifBlank { "下载失败" },
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.error,
+                )
             }
         } else if (downloaded != null) {
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Button(
                     onClick = { model.installDownload(download.id) },
                     modifier = Modifier.weight(1f).height(44.dp),
+                    insideMargin = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
                     colors = ButtonDefaults.buttonColorsPrimary(),
                 ) {
-                    Text("安装", style = MiuixTheme.textStyles.button)
+                    Text("安装", style = MiuixTheme.textStyles.button, maxLines = 1)
                 }
                 Button(
                     onClick = {
@@ -1045,9 +1052,25 @@ private fun ApkPreview(info: ApkInfo, model: AppModel, modifier: Modifier) {
                         }
                     },
                     modifier = Modifier.weight(1f).height(44.dp),
+                    insideMargin = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
                     colors = ButtonDefaults.buttonColors(),
                 ) {
-                    Text("保存到下载", style = MiuixTheme.textStyles.button)
+                    Text("保存下载", style = MiuixTheme.textStyles.button, maxLines = 1)
+                }
+                Button(
+                    onClick = { confirmDelete = true },
+                    modifier = Modifier.weight(1f).height(44.dp),
+                    insideMargin = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        contentColor = MiuixTheme.colorScheme.error,
+                    ),
+                ) {
+                    Text(
+                        "删除文件",
+                        style = MiuixTheme.textStyles.button,
+                        color = MiuixTheme.colorScheme.error,
+                        maxLines = 1,
+                    )
                 }
             }
             Text(
@@ -1057,7 +1080,7 @@ private fun ApkPreview(info: ApkInfo, model: AppModel, modifier: Modifier) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-        } else {
+        } else if (hasRemoteSource) {
             Button(
                 onClick = { model.downloadPreviewApk() },
                 modifier = Modifier.fillMaxWidth().height(44.dp),
@@ -1072,7 +1095,52 @@ private fun ApkPreview(info: ApkInfo, model: AppModel, modifier: Modifier) {
                 Spacer(Modifier.width(6.dp))
                 Text("下载 APK", style = MiuixTheme.textStyles.button)
             }
+        } else {
+            Text(
+                "本地文件已删除",
+                style = MiuixTheme.textStyles.footnote1,
+                color = MiuixTheme.colorScheme.onSurfaceSecondary,
+            )
         }
+    }
+
+    if (confirmDelete && download != null) {
+        AppDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("删除已下载文件？", style = MiuixTheme.textStyles.title3) },
+            text = {
+                Text(
+                    if (hasRemoteSource) {
+                        "删除「${downloaded?.name ?: download.name}」后，可重新下载最新版本。"
+                    } else {
+                        "删除「${downloaded?.name ?: download.name}」后，本地副本将被移除。"
+                    },
+                    style = MiuixTheme.textStyles.body1,
+                    color = MiuixTheme.colorScheme.onSurfaceSecondary,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmDelete = false
+                        model.removeDownload(download.id, deleteFile = true)
+                    },
+                    enabled = true,
+                    colors = ButtonDefaults.buttonColors(contentColor = MiuixTheme.colorScheme.error),
+                ) {
+                    Text("删除", style = MiuixTheme.textStyles.button, color = MiuixTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                Button(
+                    onClick = { confirmDelete = false },
+                    enabled = true,
+                    colors = ButtonDefaults.buttonColors(),
+                ) {
+                    Text("取消", style = MiuixTheme.textStyles.button)
+                }
+            },
+        )
     }
 }
 

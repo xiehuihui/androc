@@ -69,7 +69,7 @@ fun ProviderConnectDialog(model: AppModel, onDismiss: () -> Unit) {
             Column(Modifier.fillMaxWidth()) {
                 if (integrations.isEmpty()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        top.yukonga.miuix.kmp.basic.CircularProgressIndicator(progress = null, size = 16.dp)
+                        AppSpinner()
                         Spacer(Modifier.width(8.dp))
                         Text("正在读取 Provider…", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceSecondary)
                     }
@@ -409,7 +409,7 @@ private fun ProviderRow(
         summary = methodSummary(info),
         endActions = {
             when {
-                busy -> top.yukonga.miuix.kmp.basic.CircularProgressIndicator(progress = null, size = 16.dp)
+                busy -> AppSpinner()
                 info.connected -> top.yukonga.miuix.kmp.basic.TextButton(
                     text = "断开",
                     onClick = onDisconnect,

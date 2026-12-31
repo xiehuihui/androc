@@ -133,7 +133,7 @@ private fun MediaListPage(model: AppModel, session: SessionInfo) {
                 modifier = Modifier.weight(1f),
             )
             if (loading) {
-                CircularProgressIndicator(Modifier.size(16.dp), progress = null, strokeWidth = 2.dp)
+                AppSpinner()
                 Spacer(Modifier.width(6.dp))
             }
             IconButton(
@@ -198,7 +198,7 @@ private fun MediaListPage(model: AppModel, session: SessionInfo) {
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    CircularProgressIndicator(Modifier.size(20.dp), progress = null, strokeWidth = 2.dp)
+                    AppSpinner()
                     Text(
                         "正在读取会话媒体…",
                         style = MiuixTheme.textStyles.footnote1,

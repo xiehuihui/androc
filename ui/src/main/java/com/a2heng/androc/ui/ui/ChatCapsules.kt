@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -23,6 +24,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -70,17 +72,24 @@ private val ShellTools = setOf("shell", "bash", "sh")
 private val EditTools = setOf("edit", "patch", "multiedit")
 private val SubagentTools = setOf("task", "subagent", "agent")
 
+internal fun capsuleGap(level: String): Dp = if (level == "mini") 0.dp else 3.dp
+
 internal fun capsuleColumns(level: String, width: androidx.compose.ui.unit.Dp): Int {
-    // 小：手机两列；中/大：手机一列，宽屏（横屏/平板）按宽度自动变两列
-    val target = if (level == "compact") 168.dp else 340.dp
+    // 更小：手机约六列方形马赛克（留出较宽缝隙）；小：手机两列；中/大：手机一列，宽屏按宽度自动增加列
+    val target = when (level) {
+        "mini" -> 54.dp
+        "compact" -> 168.dp
+        else -> 340.dp
+    }
     // 用四舍五入而不是截断：手机内容宽约 328dp 时 (328+3)/168 = 1.97，
     // 截断成 1 列就永远摆不出贪吃蛇（实测就是这个问题）。
-    return (((width + 3.dp) / target).roundToInt()).coerceAtLeast(1)
+    return (((width + capsuleGap(level)) / target).roundToInt()).coerceAtLeast(1)
 }
 
-/** 小 = 两行；中 = 四行；大 = 六行。 */
+/** 更小 = 方块图标；小 = 两行；中 = 四行；大 = 六行。 */
 
 internal fun capsuleLines(level: String): Int = when (level) {
+    "mini" -> 1
     "compact" -> 2
     "full" -> 4
     else -> 6
@@ -116,13 +125,15 @@ private fun bucketParts(parts: List<Part>, level: String, columns: Int): List<Li
 
 internal fun detailLevelLabel(level: String): String = when (level) {
     "none" -> "无"
+    "mini" -> "更小"
     "compact" -> "小"
     "full" -> "中"
     else -> "大"
 }
 
 internal fun nextDetailLevel(level: String): String = when (level) {
-    "none" -> "compact"
+    "none" -> "mini"
+    "mini" -> "compact"
     "compact" -> "full"
     "full" -> "expanded"
     else -> "none"
@@ -379,6 +390,117 @@ private fun CompactPartChip(
     }
 }
 
+/**
+ * 更小档的马赛克方块：MIUIX 圆角正方形，不显示文字，只留图标/图片和命中率色点。
+ * 点一下照常打开详情，长按照常分享。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MosaicPartChip(
+    icon: top.yukonga.miuix.kmp.symbol.VariableSymbol,
+    tint: Color,
+    rate: Double? = null,
+    highlight: Boolean = false,
+    image: String? = null,
+    actionColor: Color? = null,
+    /** 马赛克块用奇偶错开明暗，做出连续砖块的光影层次。 */
+    shade: Int = 0,
+    shareText: String? = null,
+    shareName: String = "card",
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val dark = MiuixTheme.colorScheme.background.luminanceIsDark()
+    val rateTint = rate?.let { rateColor(it, dark) }
+    val accent = if (highlight) MiuixTheme.colorScheme.primary else tint
+    val shape = RectangleShape
+    val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
+    val imageBitmap = rememberImageBitmapState(image).bitmap
+    val doShare: () -> Unit = {
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        val bmp = imageBitmap ?: image?.let { decodeDataUri(it) }
+        if (bmp != null) {
+            shareImage(context, bmp, shareName)
+        } else {
+            shareText(context, shareText ?: shareName, shareName)
+        }
+    }
+    val odd = (shade and 1) == 0
+    val base = MiuixTheme.colorScheme.secondaryContainer
+    // 无缝马赛克：不画分隔线/外框，靠明显左上高光、右下阴影和四条棱边做凹凸感
+    val sheen = androidx.compose.ui.graphics.Brush.linearGradient(
+        listOf(
+            Color.White.copy(alpha = if (odd) 0.20f else 0.11f),
+            Color.White.copy(alpha = 0.02f),
+            Color.Black.copy(alpha = if (odd) 0.16f else 0.25f),
+        ),
+    )
+    Box(
+        modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .clip(shape)
+            .background(base)
+            .background(sheen)
+            .drawBehind {
+                val edge = 1.dp.toPx()
+                val w = size.width
+                val h = size.height
+                val hi = if (odd) 0.24f else 0.13f
+                val lo = if (odd) 0.18f else 0.27f
+                // 柔和凸起棱：上/左微亮边，下/右微暗边
+                drawRect(Color.White.copy(alpha = hi), Offset(0f, 0f), androidx.compose.ui.geometry.Size(w, edge))
+                drawRect(Color.White.copy(alpha = hi * 0.65f), Offset(0f, 0f), androidx.compose.ui.geometry.Size(edge, h))
+                drawRect(Color.Black.copy(alpha = lo), Offset(0f, h - edge), androidx.compose.ui.geometry.Size(w, edge))
+                drawRect(Color.Black.copy(alpha = lo * 0.8f), Offset(w - edge, 0f), androidx.compose.ui.geometry.Size(edge, h))
+            }
+            .then(
+                if (highlight) {
+                    Modifier.border(1.dp, MiuixTheme.colorScheme.primary.copy(alpha = 0.6f), shape)
+                } else {
+                    Modifier
+                },
+            )
+            .combinedClickable(onClick = onClick, onLongClick = { doShare() }),
+    ) {
+        val bitmap = imageBitmap
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = "图片",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize().padding(3.dp),
+            )
+        } else {
+            Box(
+                Modifier
+                    .align(Alignment.Center)
+                    .size(30.dp)
+                    .then(
+                        if (rateTint != null) Modifier.drawBehind {
+                            val r = 4.dp.toPx()
+                            drawCircle(rateTint, radius = r, center = Offset(size.width - r, size.height - r))
+                        } else {
+                            Modifier
+                        },
+                    ),
+            ) {
+                Symbol(icon, contentDescription = null, modifier = Modifier.fillMaxSize(), tint = accent)
+            }
+        }
+        if (actionColor != null) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp)
+                    .size(8.dp)
+                    .background(actionColor, RoundedCornerShape(2.dp)),
+            )
+        }
+    }
+}
+
 /** 单行预览：不换行，能显示多少显示多少；右侧可留出图标位置。 */
 
 /** 卡片里的一行：缩进、透明度、是否 diff、是否标题行。 */
@@ -550,6 +672,17 @@ internal fun ReasoningBlock(
 ) {
     val context = LocalContext.current
     if (text.isBlank() && !live) return
+    if (detail == "mini") {
+        MosaicPartChip(
+            MiuixIcons.Symbol.MemoryFunction,
+            MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            rate = rate,
+            shade = text.hashCode(),
+            shareText = cardShareText("思考", output = text),
+            shareName = "reasoning",
+        ) { onOpenReasoning(text) }
+        return
+    }
     if (detail == "compact" || detail == "full" || detail == "expanded") {
         // 流式开始时（live）文字还没到也先占一张空白卡；已经落盘的空 part 不画卡
         CompactPartChip(
@@ -900,6 +1033,32 @@ internal fun ToolBlock(
     val delLines = if (isEditTool) cleanPatch.lineSequence().count { it.startsWith("-") } else 0
     val readBody = if (isReadTool) part.output.substringAfter('\n', part.output) else ""
 
+    if (detail == "mini") {
+        val mosaicActionColor = when {
+            runningShell -> MiuixTheme.colorScheme.primary
+            backgroundShellID == null -> null
+            backgroundDone -> AndrocColor.StatusSuccess
+            else -> AndrocColor.StatusWarning
+        }
+        MosaicPartChip(
+            toolIcon(part.name),
+            iconTint,
+            rate = rate,
+            highlight = runningShell,
+            image = part.images.firstOrNull(),
+            actionColor = mosaicActionColor,
+            shade = part.toolID.hashCode(),
+            shareText = cardShareText(
+                toolDisplayName(part.name),
+                part.status,
+                input = part.input,
+                diff = if (hasDiff) cleanPatch.ifBlank { part.diff } else null,
+                output = shownOutput.ifBlank { part.output },
+            ),
+            shareName = if (part.images.isNotEmpty()) "image" else part.name.ifBlank { "tool" },
+        ) { onOpen(part) }
+        return
+    }
     if (detail == "compact" || detail == "full" || detail == "expanded") {
         // 第一行：名称 + 关键参数；小 1 行预览，中/大 3 行预览（合计四行）
         val preview = (when {

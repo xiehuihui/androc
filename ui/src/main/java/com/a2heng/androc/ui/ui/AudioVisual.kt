@@ -362,7 +362,7 @@ fun AudioVisualizer(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    CircularProgressIndicator(Modifier.size(20.dp), progress = null, strokeWidth = 2.dp)
+                    AppSpinner()
                     Text(
                         "正在分析波形与频谱…",
                         style = MiuixTheme.textStyles.footnote2,

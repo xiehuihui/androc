@@ -76,6 +76,7 @@ import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.AccountsSync
+import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.icon.symbol.Add
 import top.yukonga.miuix.kmp.icon.symbol.ArrowDown
 import top.yukonga.miuix.kmp.icon.symbol.Back
@@ -176,15 +177,43 @@ fun ChatScreen(
     var pickModel by remember { mutableStateOf(false) }
     var pickAgent by remember { mutableStateOf(false) }
     var revertTarget by remember { mutableStateOf<Msg?>(null) }
-    var detailToolID by remember(session.id) { mutableStateOf<String?>(null) }
-    // 只有当前步骤的思考详情跟随增量，历史卡片保持静态。
-    var reasoningView by remember(session.id) { mutableStateOf<ReasoningView?>(null) }
-    var cardView by remember { mutableStateOf<CardView?>(null) }
+    var selectedDetail by remember(session.id) { mutableStateOf<DetailCardRef?>(null) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    // 离开输入场景时同时清焦点再收键盘：只 hide 不清焦点的话，返回页面/关闭弹层时
+    // 系统会因为输入框仍有焦点而把键盘重新弹出来，造成上下跳动。
+    val dismissKeyboard: () -> Unit = {
+        focusManager.clearFocus()
+        keyboard?.hide()
+    }
+    // 详情卡按当前会话顺序收集；左右滑动直接在这条序列里切换上一张/下一张。
+    // 不把 liveReasoning 作为 key，避免流式输出每个 token 都让整个聊天页重组。
+    val detailCards = remember(model.messages, model.statusNotice) {
+        buildDetailCards(model.messages, model.statusNotice) { model.displayMessage(it, "") }
+    }
+    val openNote: (String, String, Boolean) -> Unit = { title, body, markdown ->
+        dismissKeyboard()
+        selectedDetail = detailCards.lastOrNull {
+            it is DetailCardRef.Note && it.title == title && it.body == body
+        } ?: DetailCardRef.Note("note:adhoc:${title}:${body.hashCode()}", title, body, markdown)
+    }
+    val openReasoning: (String) -> Unit = { text ->
+        dismissKeyboard()
+        selectedDetail = detailCards.lastOrNull { ref ->
+            ref is DetailCardRef.Reasoning &&
+                resolveReasoning(model.messages, ref) { model.displayMessage(it) }?.second?.text == text
+        } ?: DetailCardRef.Note("note:reasoning:${text.hashCode()}", "思考", text, markdown = true)
+    }
+    val openTool: (Part.Tool) -> Unit = { tool ->
+        dismissKeyboard()
+        selectedDetail = DetailCardRef.Tool(tool.toolID)
+    }
     // 文本里的路径/媒体链接：文件夹 → 文件页对应目录；文件 → 统一预览 Activity。
     // 支持 file://、~/、绝对路径，以及相对当前会话目录的路径。
     val openPath: (String) -> Unit = { raw ->
+        dismissKeyboard()
         scope.launch {
             openLocalPath(context, model, raw, session.directory, model.homeDir, session.id)
         }
@@ -220,8 +249,12 @@ fun ChatScreen(
     // 键盘只跟随「用户手势」：列表一离开底部就收起；只有在底部再往下拉才弹出。
     // 内容流式增长、程序滚动都不触发，避免正文/工具输出把键盘顶来顶去。
     // Android 的 IME 高度由系统控制，只能 show()/hide()，不能逐像素跟手。
-    val keyboard = LocalSoftwareKeyboardController.current
     // 输入法先于页面返回：键盘开着时返回只收键盘，不退出会话。
+    val dismissImeNow by androidx.compose.runtime.rememberUpdatedState(dismissKeyboard)
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
+        // 进别的 Activity / 回桌面时顺手清掉焦点，回来时键盘不会自己再弹出来。
+        dismissImeNow()
+    }
     val density = LocalDensity.current
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
     val imeVisibleState by androidx.compose.runtime.rememberUpdatedState(imeVisible)
@@ -717,7 +750,7 @@ fun ChatScreen(
 
             if (model.messagesLoading && model.messages.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    top.yukonga.miuix.kmp.basic.CircularProgressIndicator(progress = null, size = 16.dp)
+                    AppSpinner()
                 }
             } else {
                 // 瀑布流和 Pending 分开：Pending 固定在输入框上方，不参与消息列表滚动
@@ -742,10 +775,10 @@ fun ChatScreen(
                                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                         totalY += change.position.y - lastY
                                         lastY = change.position.y
-                                        // 只处理往下滚：收起键盘。往上滚不做任何事。
+                                        // 只处理往下滚：收起键盘并清掉焦点，避免回来时又自己弹起。往上滚不做任何事。
                                         if (!hidden && totalY > threshold) {
                                             hidden = true
-                                            keyboard?.hide()
+                                            dismissImeNow()
                                         }
                                         if (change.changedToUpIgnoreConsumed() || !change.pressed) break
                                     }
@@ -804,11 +837,10 @@ fun ChatScreen(
                                     ConversationCard(
                                         title = if (notice.contains("重试")) "重试中" else "状态",
                                         body = notice,
-                                        detail = model.detailLevel,
                                         icon = MiuixIcons.Symbol.AccountsSync,
                                         emphasis = true,
                                         onClose = { model.clearNotice() },
-                                        onOpen = { cardView = CardView("状态", notice) },
+                                        onOpen = { openNote("状态", notice, false) },
                                     )
                                     }
                                 }
@@ -823,7 +855,7 @@ fun ChatScreen(
                                 Box(
                                     Modifier
                                         .then(
-                                            if (model.detailLevel == "compact") Modifier
+                                            if (model.detailLevel == "compact" || model.detailLevel == "mini") Modifier
                                             else Modifier.animateItem(
                                                 fadeInSpec = CardMotion.FadeIn,
                                                 placementSpec = null,
@@ -839,19 +871,13 @@ fun ChatScreen(
                                         baseDir = session.directory,
                                         onBackground = { model.backgroundCurrent() },
                                         frozenReasoning = frozenLive?.let { if (it.id == liveId) it.reasoning else "" },
-                                        onOpenReasoning = { text ->
-                                            val active = row is RunRow.Run && liveId.isNotBlank() &&
-                                                row.run.messages.any { it.id == liveId } && model.liveReasoning == text
-                                            reasoningView = ReasoningView(text, liveId.takeIf { active })
-                                        },
-                                        onOpenTool = { detailToolID = it.toolID },
+                                        onOpenReasoning = openReasoning,
+                                        onOpenTool = openTool,
                                         onOpenPath = openPath,
-                                        onOpenCard = { title, body, markdown ->
-                                            cardView = CardView(title, body, markdown)
-                                        },
+                                        onOpenCard = openNote,
                                         onOpenSubagent = { tool ->
                                             openSubagent(tool, model, session, context) {
-                                                detailToolID = tool.toolID
+                                                openTool(tool)
                                             }
                                         },
                                         onLongPressUser = { revertTarget = it },
@@ -864,11 +890,7 @@ fun ChatScreen(
                                         Modifier.fillMaxWidth().padding(vertical = 8.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        top.yukonga.miuix.kmp.basic.CircularProgressIndicator(
-                                            modifier = Modifier.size(16.dp),
-                                            progress = null,
-                                            strokeWidth = 2.dp,
-                                        )
+                                        AppSpinner()
                                     }
                                 }
                             }
@@ -1118,74 +1140,74 @@ fun ChatScreen(
         )
     }
 
-    // 详情卡每次重组都从最新消息里取，运行中的工具/思考在弹窗里也能继续更新
-    val detailToolMsg = detailToolID?.let { id ->
-        model.messages.firstOrNull { m -> m.parts.any { it is Part.Tool && it.toolID == id } }
-    }
-    val detailTool = detailToolID?.let { id ->
-        detailToolMsg?.parts?.filterIsInstance<Part.Tool>()?.firstOrNull { it.toolID == id }
-    }
-    val reasoningShown = reasoningView
-
     val pathChecker: suspend (List<String>) -> Set<String> = remember(model, model.serverUrl, session.directory) {
         { paths -> model.existingPaths(paths, session.directory) }
     }
-    if (wide) {
-        // 宽屏：详情做成右侧面板（聊天仍然可见），点另一张卡直接换内容
-        CompositionLocalProvider(LocalMarkdownPathChecker provides pathChecker) {
-        detailTool?.let { tool ->
-            SideDetailPane(onDismiss = { detailToolID = null }) { close ->
-                ToolDetailCard(
-                    tool,
-                    session.directory,
-                    close,
-                    openPath,
-                    rate = detailToolMsg?.tokens?.hitRate,
-                    model = model,
+    CompositionLocalProvider(LocalMarkdownPathChecker provides pathChecker) {
+        DetailCardDeck(
+            cards = detailCards,
+            selected = selectedDetail,
+            onSelect = { selectedDetail = it },
+            wide = wide,
+            tile = { ref, selected, onClick ->
+                when (ref) {
+                    is DetailCardRef.Tool -> {
+                        val tool = resolveTool(model.messages, ref.toolID) { model.displayMessage(it) }?.second
+                        DeckMosaicTile(
+                            icon = tool?.let { toolIcon(it.name) } ?: MiuixIcons.Symbol.Info,
+                            tint = when (tool?.status) {
+                                "error", "failed" -> MiuixTheme.colorScheme.error
+                                "running" -> MiuixTheme.colorScheme.primary
+                                else -> MiuixTheme.colorScheme.onSurfaceVariantSummary
+                            },
+                            selected = selected,
+                            onClick = onClick,
+                        )
+                    }
+                    is DetailCardRef.Reasoning -> DeckMosaicTile(
+                        icon = cardIcon("思考"),
+                        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        selected = selected,
+                        onClick = onClick,
+                    )
+                    is DetailCardRef.Note -> DeckMosaicTile(
+                        icon = cardIcon(ref.title),
+                        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        selected = selected,
+                        onClick = onClick,
+                    )
+                }
+            },
+        ) { ref, close ->
+            when (ref) {
+                is DetailCardRef.Tool -> {
+                    val resolved = resolveTool(model.messages, ref.toolID) { model.displayMessage(it) }
+                    if (resolved != null) {
+                        val (msg, tool) = resolved
+                        ToolDetailCard(
+                            tool,
+                            session.directory,
+                            close,
+                            openPath,
+                            rate = msg.tokens?.hitRate,
+                            model = model,
+                        )
+                    }
+                }
+                is DetailCardRef.Reasoning -> {
+                    val resolved = resolveReasoning(model.messages, ref) { model.displayMessage(it) }
+                    if (resolved != null) {
+                        val (msg, part) = resolved
+                        val live = msg.id == model.liveAssistantId && model.liveReasoning.isNotBlank()
+                        val text = if (live) model.liveReasoning else part.text
+                        ReasoningDetailCard(text, live, close, detail = model.detailLevel, rate = msg.tokens?.hitRate)
+                    }
+                }
+                is DetailCardRef.Note -> ReasoningDetailCard(
+                    ref.body, false, close, ref.title, cardIcon(ref.title), model.detailLevel,
+                    markdown = ref.markdown,
                 )
             }
-        }
-        reasoningShown?.let { view ->
-            SideDetailPane(onDismiss = { reasoningView = null }) { close ->
-                ChatReasoningDetail(model, view, close)
-            }
-        }
-        cardView?.let { card ->
-            SideDetailPane(onDismiss = { cardView = null }) { close ->
-                ReasoningDetailCard(
-                    card.body, false, close, card.title, cardIcon(card.title), model.detailLevel,
-                    markdown = card.markdown,
-                )
-            }
-        }
-        }
-    } else {
-        CompositionLocalProvider(LocalMarkdownPathChecker provides pathChecker) {
-        detailTool?.let { tool ->
-            DetailOverlay(onDismiss = { detailToolID = null }) { close ->
-                ToolDetailCard(
-                    tool,
-                    session.directory,
-                    close,
-                    openPath,
-                    rate = detailToolMsg?.tokens?.hitRate,
-                    model = model,
-                )
-            }
-        }
-        reasoningShown?.let { view ->
-            DetailOverlay(onDismiss = { reasoningView = null }) { close ->
-                ChatReasoningDetail(model, view, close)
-            }
-        }
-        cardView?.let { card ->
-            DetailOverlay(onDismiss = { cardView = null }) { close ->
-                ReasoningDetailCard(
-                    card.body, false, close, card.title, cardIcon(card.title), model.detailLevel,
-                    markdown = card.markdown,
-                )
-            }
-        }
         }
     }
 
@@ -2081,28 +2103,6 @@ private fun ComposerAction(
 
 private data class FrozenLive(val id: String, val text: String, val reasoning: String)
 
-/** 把逐字变化的状态限制在已打开的详情内，换步后不串入下一段思考。 */
-@Composable
-private fun ChatReasoningDetail(model: AppModel, view: ReasoningView, close: () -> Unit) {
-    var content by remember(view) { mutableStateOf(view.text) }
-    val id = view.assistantId
-    if (id != null) {
-        LaunchedEffect(view) {
-            snapshotFlow {
-                val live = if (model.liveAssistantId == id) model.liveReasoning else ""
-                live.ifBlank {
-                    model.messages.lastOrNull { it.id == id }?.parts
-                        ?.filterIsInstance<Part.Reasoning>()?.singleOrNull()?.text.orEmpty()
-                }
-            }.collect { latest ->
-                if (latest.length > content.length && latest.startsWith(content)) content = latest
-            }
-        }
-    }
-    ReasoningDetailCard(content, id != null && id == model.liveAssistantId, close,
-        detail = model.detailLevel, rate = view.rate)
-}
-
 @Composable
 private fun RevertOptionRow(
     title: String,
@@ -2236,9 +2236,11 @@ private fun PendingRows(model: AppModel, onWithdraw: (String) -> Unit) {
 private fun DetailLevelChip(model: AppModel) {
     var open by remember { mutableStateOf(false) }
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     Box {
         StatusChip2("显示", detailLevelLabel(model.detailLevel), onClick = {
-            // 输入法开着时菜单会落到输入法区域里：先收起键盘再弹
+            // 输入法开着时菜单会落到输入法区域里：清焦点再收键盘，关闭菜单后不会又弹回来
+            focusManager.clearFocus()
             keyboard?.hide()
             open = true
         })
@@ -2252,6 +2254,7 @@ private fun DetailLevelChip(model: AppModel) {
             top.yukonga.miuix.kmp.basic.ListPopupColumn {
                 listOf(
                     "none" to "只显示数量汇总",
+                    "mini" to "马赛克方块图标",
                     "compact" to "紧凑两行",
                     "full" to "标准四行",
                     "expanded" to "完整六行",

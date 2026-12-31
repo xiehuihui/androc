@@ -15,6 +15,26 @@ internal object RemoteApkInspector {
     suspend fun inspectBlob(client: OcClient, blobId: String): ApkInfo =
         inspect { start, end -> client.blobContentRange(blobId, start, end) }
 
+    /** 已下载到本地的 APK：直接按范围读取本地文件，不需要服务器连接。 */
+    suspend fun inspectLocal(file: java.io.File): ApkInfo {
+        if (!file.isFile) throw IOException("文件不存在")
+        val total = file.length()
+        return inspect { start, end ->
+            if (total == 0L && start == 0L && end == 0L) {
+                return@inspect RemoteRangeChunk("", ByteArray(0), 0L)
+            }
+            if (start < 0L || end < start || end >= total) throw IOException("读取范围无效")
+            val len = end - start + 1L
+            if (len > 32L * 1024 * 1024) throw IOException("读取范围过大")
+            val buf = ByteArray(len.toInt())
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                raf.seek(start)
+                raf.readFully(buf)
+            }
+            RemoteRangeChunk("", buf, total)
+        }
+    }
+
     private data class CentralEntry(
         val name: String,
         val method: Int,

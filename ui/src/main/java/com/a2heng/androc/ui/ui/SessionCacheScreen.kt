@@ -1642,10 +1642,7 @@ private fun RawPartRow(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        top.yukonga.miuix.kmp.basic.CircularProgressIndicator(
-                            modifier = Modifier.size(13.dp),
-                            strokeWidth = 2.dp,
-                        )
+                        AppSpinner()
                         Text(
                             "正在加载消息原文…",
                             style = MiuixTheme.textStyles.footnote2,

@@ -84,8 +84,11 @@ fun FileMentionPage(
             val (r, list) = model.browseDirs(path.ifBlank { null })
             root = r
             if (path.isBlank()) path = r
-            entries = list.filter { !it.name.startsWith(".") }
+            val listed = list.filter { !it.name.startsWith(".") }
                 .sortedWith(compareByDescending<FsEntry> { it.isDir }.thenBy { it.name.lowercase() })
+            entries = listed
+            // 文件名先出来，再补体积和修改时间
+            entries = model.fillFsStats(listed, r)
         } catch (e: Exception) {
             error = e.message
         } finally {
@@ -150,7 +153,7 @@ fun FileMentionPage(
                 Modifier.fillMaxWidth().weight(1f),
                 contentAlignment = Alignment.Center,
             ) {
-                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                AppSpinner()
             }
             error != null -> Text(
                 error ?: "",
@@ -184,12 +187,22 @@ fun FileMentionPage(
                             else MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
                         Spacer(Modifier.width(10.dp))
-                        Text(
-                            entry.name,
-                            style = MiuixTheme.textStyles.body1,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                entry.name,
+                                style = MiuixTheme.textStyles.body1,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                fsEntryInfo(entry).ifBlank { "\u00A0" },
+                                style = MiuixTheme.textStyles.footnote1,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                maxLines = 1,
+                                minLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }

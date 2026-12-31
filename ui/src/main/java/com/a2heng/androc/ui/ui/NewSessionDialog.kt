@@ -241,7 +241,7 @@ private fun FolderListPane(
             loading -> Box(
                 Modifier.fillMaxWidth().fillMaxHeight(),
                 contentAlignment = Alignment.Center,
-            ) { top.yukonga.miuix.kmp.basic.CircularProgressIndicator(progress = null, size = 22.dp) }
+            ) { AppSpinner() }
             error != null -> Text(
                 error,
                 style = MiuixTheme.textStyles.footnote1,
@@ -268,12 +268,22 @@ private fun FolderListPane(
                             tint = MiuixTheme.colorScheme.primary,
                         )
                         Spacer(Modifier.width(10.dp))
-                        Text(
-                            entry.name,
-                            style = MiuixTheme.textStyles.footnote1,
-                            maxLines = 1,
-                            modifier = Modifier.weight(1f),
-                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                entry.name,
+                                style = MiuixTheme.textStyles.footnote1,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                fsEntryInfo(entry).ifBlank { "\u00A0" },
+                                style = MiuixTheme.textStyles.footnote1,
+                                color = MiuixTheme.colorScheme.onSurfaceSecondary,
+                                maxLines = 1,
+                                minLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }

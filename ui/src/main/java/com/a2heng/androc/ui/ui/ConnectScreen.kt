@@ -744,7 +744,7 @@ fun ConnectScreen(model: AppModel) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                top.yukonga.miuix.kmp.basic.CircularProgressIndicator(progress = null, size = 28.dp)
+                AppSpinner()
                 Spacer(Modifier.height(12.dp))
                 Text(
                     "正在兑换配对链接…",
@@ -770,6 +770,8 @@ fun ConnectScreen(model: AppModel) {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                AppSpinner()
+                Spacer(Modifier.height(12.dp))
                 val stage = status?.stage?.takeIf { it.isNotBlank() } ?: "正在启动本机 OpenCode…"
                 Text(
                     stage,
@@ -922,9 +924,7 @@ private fun LocalPanel(model: AppModel) {
                     color = colors.onSurfaceSecondary,
                 )
             }
-            if (model.connecting || busy) {
-                top.yukonga.miuix.kmp.basic.CircularProgressIndicator(progress = null, size = 18.dp)
-            }
+            if (model.connecting || busy) AppSpinner()
         }
     }
     Spacer(Modifier.height(14.dp))

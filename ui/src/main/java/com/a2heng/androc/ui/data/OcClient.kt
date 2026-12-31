@@ -1356,6 +1356,36 @@ class OcClient(
         }
     }
 
+    /** 只取元数据：GET Range 0-0，从 Content-Range / Content-Length 拿体积、Last-Modified 拿修改时间。 */
+    suspend fun statFile(path: String): FsStat {
+        val req = request(fsReadEndpoint(path))
+            .header("Range", "bytes=0-0")
+            .get()
+            .build()
+        val resp = execute(req, timeoutMs = 15_000L, maxRetries = 1)
+        return resp.use { r ->
+            if (r.code == 416) {
+                val total = r.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
+                return FsStat(total, parseHttpDate(r.header("Last-Modified")))
+            }
+            if (!r.isSuccessful) throw errorOf(r)
+            val size = r.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
+                ?: r.header("Content-Length")?.toLongOrNull()
+            val mtime = parseHttpDate(r.header("Last-Modified"))
+            FsStat(size, mtime)
+        }
+    }
+
+    private fun parseHttpDate(value: String?): Long? {
+        if (value.isNullOrBlank()) return null
+        return try {
+            java.time.ZonedDateTime.parse(value, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
+                .toInstant().toEpochMilli()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     /** 只读指定字节范围（官方 fs.read 支持单段 Range，206 带 Content-Range）。 */
     suspend fun readFileRange(path: String, start: Long, end: Long): RemoteRangeChunk =
         executeRange(
